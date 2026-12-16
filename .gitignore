@@ -1,0 +1,15 @@
+.env
+node_modules/
+dist/
+target/
+__pycache__/
+.pytest_cache/
+music/
+.env.*
+!.env.example
+.venv/
+.data/
+*.tgz
+*.log
+*.db
+*.db-*

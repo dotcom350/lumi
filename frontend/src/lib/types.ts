@@ -1,0 +1,234 @@
+export type Lang = "en" | "es";
+
+export interface Settings {
+  general: {
+    assistant_name: string;
+    language: Lang;
+    timezone: string;
+    clock_format: "12h" | "24h";
+    temperature_unit: "celsius" | "fahrenheit";
+    weather_location_name: string;
+    weather_latitude: number | null;
+    weather_longitude: number | null;
+    inactivity_timeout_s: number;
+    calendar_ics_url: string;
+  };
+  appearance: {
+    theme: "light" | "dark" | "auto";
+    glass_intensity: number;
+    background_blur: number;
+    glass_transparency: number;
+    wallpaper: string;
+    wallpaper_rotate_minutes: number;
+    clock_style: "classic" | "thin" | "rounded" | "stacked";
+    show_weather: boolean;
+    show_date: boolean;
+    show_events: boolean;
+    show_device_status: boolean;
+    lite_mode: boolean;
+    night_mode: "off" | "auto" | "on";
+    night_start: string;
+    night_end: string;
+    visualizer: boolean;
+  };
+  audio: { default_volume: number; ducking_enabled: boolean; ducking_level: number; activation_sound: boolean };
+  voice: {
+    wake_words: string[];
+    custom_wake_word_models: string[];
+    wake_sensitivity: number;
+    display_wake_word: boolean;
+    follow_up: boolean;
+    user_title: string;
+    stt_model: string;
+    tts_provider: "elevenlabs" | "fishaudio" | "gemini" | "nvidia" | "piper";
+    elevenlabs_voice_en: string;
+    elevenlabs_voice_es: string;
+    elevenlabs_voice_id: string;
+    elevenlabs_model: string;
+    elevenlabs_stability: number;
+    elevenlabs_similarity: number;
+    fish_voice_en: string;
+    fish_voice_es: string;
+    fish_model: string;
+    gemini_voice_en: string;
+    gemini_voice_es: string;
+    gemini_tts_model: string;
+    nvidia_voice_en: string;
+    nvidia_voice_es: string;
+    voice_names: Record<string, string>;
+    tts_voice_en: string;
+    tts_voice_es: string;
+    tts_speed: number;
+    ollama_url: string;
+    ollama_model: string;
+    response_style: "brief" | "normal";
+    llm_provider: "ollama" | "meta" | "omniroute" | "nvidia" | "gemini" | "chatgpt";
+    omniroute_url: string;
+    omniroute_model: string;
+    meta_model: string;
+    meta_reasoning: "minimal" | "low" | "medium" | "high";
+    stt_provider: "whisper" | "meta" | "nvidia" | "gemini";
+    nvidia_model: string;
+    gemini_model: string;
+    chatgpt_model: string;
+    chatgpt_reasoning: "none" | "minimal" | "low" | "medium";
+  };
+  media: {
+    default_music_provider: "spotify" | "youtube" | "local" | "radio";
+    youtube_mode: "embed" | "direct" | "native";
+    spotify_device_name: string;
+  };
+}
+
+export interface DeviceConfig {
+  volume: number;
+  mic_enabled: boolean;
+  input_device: string | null;
+  output_device: string | null;
+  brightness: number | null;
+  wallpaper: string | null;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  room: string;
+  config: DeviceConfig;
+  online: boolean;
+  agent_online: boolean;
+  displays: number;
+  last_seen: number | null;
+  capabilities: Record<string, boolean>;
+}
+
+export interface SpotifyTrack {
+  uri: string;
+  name: string;
+  artists: string[];
+  album: string;
+  duration_ms: number;
+  artwork: string | null;
+  kind: string;
+}
+
+export interface SpotifyState {
+  device_name?: string;
+  status: "disconnected" | "idle" | "loading" | "playing" | "paused" | "unavailable";
+  connected: boolean;
+  user?: string | null;
+  client_name?: string | null;
+  track?: SpotifyTrack | null;
+  position_ms?: number;
+  position_ts?: number;
+  volume?: number;
+  shuffle?: boolean;
+  repeat?: "off" | "context" | "track";
+  error?: string | null;
+}
+
+export interface BrowserPlayerState {
+  provider: "youtube" | "radio" | "local";
+  status: "loading" | "playing" | "paused" | "ended" | "error";
+  title?: string;
+  subtitle?: string;
+  artwork?: string | null;
+  position_ms?: number;
+  position_ts?: number;
+  duration_ms?: number;
+  volume?: number;
+  queue?: MediaItem[];
+  error?: string;
+  /** What to load again after a reload (kept by the server for resume). */
+  uri?: string;
+  mode?: "embed" | "direct";
+  item_id?: string;
+}
+
+export interface MpvState {
+  provider: "youtube";
+  status: "loading" | "playing" | "paused";
+  title?: string;
+  channel?: string;
+  artwork?: string | null;
+  position_ms: number;
+  position_ts: number;
+  duration_ms: number;
+  volume: number;
+}
+
+export interface MediaSnapshot {
+  active: "spotify" | "youtube" | "radio" | "local" | "mpv" | null;
+  spotify: SpotifyState | null;
+  browser: BrowserPlayerState | null;
+  mpv: MpvState | null;
+  agent_online: boolean;
+  capabilities: Record<string, boolean>;
+}
+
+export type AssistantPhase = "idle" | "listening" | "processing" | "speaking" | "responded" | "error";
+
+export interface AssistantState {
+  state: AssistantPhase;
+  transcript?: string;
+  reply?: string;
+  message?: string;
+  audio_url?: string;
+  ts?: number;
+}
+
+export interface Timer {
+  id: string;
+  device_id: string;
+  label: string;
+  duration_s: number;
+  ends_at: number;
+  created_at: number;
+}
+
+export interface MediaItem {
+  provider: "spotify" | "youtube" | "radio" | "local";
+  kind: string;
+  id?: string;
+  uri: string;
+  title: string;
+  subtitle?: string;
+  artwork?: string | null;
+  duration_s?: number | null;
+  live?: boolean;
+}
+
+export interface Weather {
+  temperature: number;
+  apparent: number;
+  humidity: number;
+  wind: number;
+  code: number;
+  condition: string;
+  description: string;
+  is_day: boolean;
+  unit: string;
+  location: string;
+  today: { max: number; min: number; sunrise: string; sunset: string; precipitation: number | null };
+  forecast: { date: string; max: number; min: number; condition: string }[];
+  hourly: { time: string; temperature: number; condition: string }[];
+}
+
+export interface CommonsWallpaper {
+  id: string;
+  collection: string;
+  title: string;
+  author: string;
+  license: string;
+  license_url: string;
+  source_url: string;
+  url: string;
+  width: number;
+  height: number;
+}
+
+export interface CalendarEvent {
+  title: string;
+  start: string;
+  all_day: boolean;
+  location: string | null;
+}

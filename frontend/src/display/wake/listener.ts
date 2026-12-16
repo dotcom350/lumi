@@ -1,0 +1,425 @@
+/**
+ * Always-on browser microphone for displays without a device agent (iPad, tablets, PCs).
+ *
+ * One getUserMedia stream feeds an AudioWorklet that resamples to 16 kHz frames. Frames go
+ * to the wake word worker (openWakeWord) and, during a command, to the recorder. The same
+ * stream serves tap-to-talk, so the browser never opens a second capture (on iOS a second
+ * getUserMedia silences the first).
+ */
+import { supportedWakeWords, type WakeWordId } from "./detector";
+import { Endpointer, encodeWav, level, noiseFloor, type EndpointOptions } from "./pcm";
+import type { WorkerIn, WorkerOut } from "./wake.worker";
+import workletUrl from "./capture.worklet.ts?worker&url";
+
+export type WakeStatus = "off" | "starting" | "listening" | "needs-tap" | "denied" | "unsupported" | "error";
+
+export interface WakeConfig {
+  words: WakeWordId[];
+  /** Score needed to trigger (1 - sensitivity). */
+  threshold: number;
+}
+
+export interface Recording {
+  done: Promise<{ wav: Blob | null; ms: number }>;
+  stop: () => void;
+}
+
+const FRAME_MS = 80;
+const RECENT_FRAMES = 13; // ~1 s kept for pre-roll
+const FLOOR_FRAMES = 38; // ~3 s of levels for the background noise estimate
+const GESTURES = ["pointerdown", "touchend", "keydown"] as const;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export function wakeSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    !!navigator.mediaDevices?.getUserMedia &&
+    typeof AudioContext !== "undefined" &&
+    "audioWorklet" in AudioContext.prototype &&
+    typeof AudioWorkletNode !== "undefined" &&
+    typeof Worker !== "undefined" &&
+    typeof WebAssembly === "object"
+  );
+}
+
+export class VoiceListener {
+  status: WakeStatus = "off";
+  detail = "";
+  onWake: ((word: WakeWordId, score: number) => void) | null = null;
+  /** Diagnostics for the server log (status changes, detections, near misses, speed). */
+  onReport: ((event: Record<string, unknown>) => void) | null = null;
+
+  private cfg: WakeConfig | null = null;
+  private loaded: string = "";
+  private wanted = false;
+  private stream: MediaStream | null = null;
+  private ctx: AudioContext | null = null;
+  private node: AudioWorkletNode | null = null;
+  private worker: Worker | null = null;
+  private workerReady = false;
+  private detecting = true;
+  private recent: Int16Array[] = [];
+  private levels: number[] = [];
+  private sink: ((pcm: Int16Array, lvl: number) => void) | null = null;
+  private endRecording: (() => void) | null = null;
+  private gesture: (() => void) | null = null;
+  private subscribers = new Set<(s: WakeStatus) => void>();
+  private opening: Promise<void> | null = null;
+
+  constructor() {
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => this.onVisible());
+  }
+
+  subscribe(fn: (s: WakeStatus) => void): () => void {
+    this.subscribers.add(fn);
+    fn(this.status);
+    return () => this.subscribers.delete(fn);
+  }
+
+  /** The microphone is open and delivering audio (recording can use it). */
+  get live(): boolean {
+    return !!this.stream && this.ctx?.state === "running";
+  }
+
+  /** The listener holds (or is opening) the microphone, even if paused for a tap. */
+  get owned(): boolean {
+    return this.wanted && (!!this.stream || !!this.opening);
+  }
+
+  async start(cfg: WakeConfig): Promise<void> {
+    this.wanted = true;
+    this.configure(cfg);
+    if (this.stream || this.opening) return;
+    if (!wakeSupported()) return this.setStatus("unsupported");
+    this.setStatus("starting");
+    this.opening = this.open()
+      .then(() => this.ensureRunning())
+      .catch((e: Error) => {
+        this.teardown();
+        if (e?.name === "NotAllowedError" || e?.name === "SecurityError") {
+          this.setStatus("denied", e.message);
+          this.armGesture(); // a tap retries (iOS asks again)
+        } else {
+          this.setStatus("error", e?.message || String(e));
+        }
+      })
+      .finally(() => (this.opening = null));
+    return this.opening;
+  }
+
+  stop(): void {
+    this.wanted = false;
+    this.disarmGesture();
+    this.teardown();
+    this.setStatus("off");
+  }
+
+  configure(cfg: WakeConfig): void {
+    this.cfg = { words: supportedWakeWords(cfg.words), threshold: cfg.threshold };
+    if (!this.worker) return;
+    const key = this.cfg.words.join(",");
+    if (key !== this.loaded) this.initWorker();
+    else this.post({ type: "threshold", threshold: this.cfg.threshold });
+  }
+
+  /** Pause wake word detection (while the assistant listens, thinks or talks). */
+  setDetecting(on: boolean): void {
+    if (on && !this.detecting) this.post({ type: "reset" });
+    this.detecting = on;
+  }
+
+  /**
+   * Must run inside a user gesture: resumes the audio context (iOS starts it suspended)
+   * or retries the microphone after a denial.
+   */
+  unlock(): void {
+    if (!this.wanted) return;
+    if (this.ctx && this.ctx.state !== "running") {
+      this.ctx.resume().then(() => this.ensureRunning(), () => undefined);
+    } else if (!this.stream && !this.opening && this.cfg) {
+      void this.start(this.cfg);
+    }
+  }
+
+  /** Waits briefly for the microphone to be usable (after unlock()). */
+  async ready(timeoutMs = 1500): Promise<boolean> {
+    const until = performance.now() + timeoutMs;
+    while (performance.now() < until) {
+      if (this.live) return true;
+      if (!this.owned) return false;
+      await sleep(50);
+    }
+    return this.live;
+  }
+
+  /** Record one command from the open microphone until the speaker stops. */
+  record(opts: { prerollMs?: number; onLevel?: (v: number) => void; endpoint?: EndpointOptions } = {}): Recording {
+    const frames = opts.prerollMs ? this.recent.slice(-Math.round(opts.prerollMs / FRAME_MS)) : [];
+    const ep = new Endpointer({ floor: this.levels.length > 5 ? noiseFloor(this.levels) : undefined, ...opts.endpoint });
+    let resolve!: (r: { wav: Blob | null; ms: number }) => void;
+    const done = new Promise<{ wav: Blob | null; ms: number }>((r) => (resolve = r));
+    let finished = false;
+    let fresh = 0;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      if (this.sink === sink) {
+        this.sink = null;
+        this.endRecording = null;
+      }
+      clearTimeout(watchdog);
+      opts.onLevel?.(0);
+      this.post({ type: "reset" });
+      resolve({ wav: ep.speech ? encodeWav(frames) : null, ms: fresh * FRAME_MS });
+    };
+    const sink = (pcm: Int16Array, lvl: number) => {
+      frames.push(pcm);
+      fresh++;
+      opts.onLevel?.(lvl);
+      if (ep.feed(lvl, FRAME_MS) !== "listening") finish();
+    };
+    this.endRecording?.();
+    this.sink = sink;
+    this.endRecording = finish;
+    // If audio stops arriving (context interrupted), do not hang the assistant.
+    const watchdog = setTimeout(finish, (opts.endpoint?.maxMs ?? 9000) + 3000);
+    return { done, stop: finish };
+  }
+
+  /**
+   * Play a reply through the running audio context. iOS refuses to start a new <audio> without a
+   * tap ("The request is not allowed by the user agent…"), but a context unlocked once keeps
+   * playing, so replies to the wake word are heard. Returns false when the context isn't running.
+   */
+  async playClip(url: string, onLevel?: (v: number) => void): Promise<boolean> {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return false;
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`Reply audio unavailable (HTTP ${resp.status})`);
+    const buffer = await ctx.decodeAudioData(await resp.arrayBuffer());
+    if (this.ctx !== ctx || ctx.state !== "running") return false;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    src.connect(analyser).connect(ctx.destination);
+    const data = new Float32Array(analyser.fftSize);
+    const timer = window.setInterval(() => {
+      analyser.getFloatTimeDomainData(data);
+      let sum = 0;
+      for (const v of data) sum += v * v;
+      onLevel?.(Math.max(0, Math.min(1, (20 * Math.log10(Math.sqrt(sum / data.length) + 1e-9) + 60) / 60)));
+    }, 60);
+    try {
+      await new Promise<void>((resolve) => {
+        src.onended = () => resolve();
+        // A context interrupted mid-reply (call, Siri) never fires "ended".
+        window.setTimeout(resolve, buffer.duration * 1000 + 1500);
+        src.start();
+      });
+    } finally {
+      clearInterval(timer);
+      onLevel?.(0);
+      src.disconnect();
+    }
+    return true;
+  }
+
+  /** Short rising two-tone, played when the wake word is heard. */
+  chime(): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return;
+    const t = ctx.currentTime;
+    [660, 990].forEach((f, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = f;
+      const at = t + i * 0.09;
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.12, at + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, at + 0.16);
+      o.connect(g).connect(ctx.destination);
+      o.start(at);
+      o.stop(at + 0.18);
+    });
+  }
+
+  // ------------------------------------------------------------------ internals
+  private async open(): Promise<void> {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+    if (!this.wanted) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const ctx = new AudioContext();
+    try {
+      await ctx.audioWorklet.addModule(workletUrl);
+      const node = new AudioWorkletNode(ctx, "lumi-capture", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      // Safari only pulls audio through nodes connected to the destination.
+      ctx.createMediaStreamSource(stream).connect(node).connect(mute).connect(ctx.destination);
+      node.port.onmessage = (e: MessageEvent<Int16Array>) => this.onFrame(e.data);
+      this.node = node;
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      void ctx.close();
+      throw e;
+    }
+    stream.getAudioTracks().forEach((t) => (t.onended = () => this.lost("microphone ended")));
+    ctx.onstatechange = () => {
+      if (this.ctx === ctx && ctx.state !== "running" && ctx.state !== "closed") void this.ensureRunning();
+    };
+    this.stream = stream;
+    this.ctx = ctx;
+    this.initWorker();
+  }
+
+  private initWorker(): void {
+    if (!this.cfg?.words.length) return;
+    if (!this.worker) {
+      this.worker = new Worker(new URL("./wake.worker.ts", import.meta.url), { type: "module" });
+      this.worker.onmessage = (e: MessageEvent<WorkerOut>) => this.onWorker(e.data);
+      this.worker.onerror = (e) => this.setStatus("error", e.message || "Wake word engine failed to start");
+    }
+    this.workerReady = false;
+    this.loaded = this.cfg.words.join(",");
+    this.post({ type: "init", words: this.cfg.words, threshold: this.cfg.threshold });
+  }
+
+  private onWorker(msg: WorkerOut): void {
+    switch (msg.type) {
+      case "ready":
+        this.workerReady = true;
+        this.report({ event: "ready", words: msg.words, load_ms: msg.loadMs, rate: this.ctx?.sampleRate });
+        if (this.ctx?.state === "running") this.setStatus("listening");
+        break;
+      case "wake":
+        this.report({ event: "detected", word: msg.word, score: msg.score });
+        if (this.detecting && !this.sink) this.onWake?.(msg.word, msg.score);
+        break;
+      case "near":
+        this.report({ event: "near_miss", word: msg.word, score: msg.score, threshold: this.cfg?.threshold });
+        break;
+      case "stats":
+        this.report({ event: "speed", frame_ms: msg.frameMs });
+        break;
+      case "error":
+        this.setStatus("error", msg.message);
+        break;
+    }
+  }
+
+  private onFrame(pcm: Int16Array): void {
+    const lvl = level(pcm);
+    this.recent.push(pcm);
+    if (this.recent.length > RECENT_FRAMES) this.recent.shift();
+    if (!this.sink) {
+      this.levels.push(lvl);
+      if (this.levels.length > FLOOR_FRAMES) this.levels.shift();
+    }
+    if (this.sink) this.sink(pcm, lvl);
+    else if (this.detecting && this.workerReady) this.post({ type: "frame", pcm });
+  }
+
+  private async ensureRunning(): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx || !this.wanted) return;
+    if (ctx.state !== "running") {
+      try {
+        await Promise.race([ctx.resume(), sleep(700)]);
+      } catch {
+        /* needs a gesture */
+      }
+    }
+    if (this.ctx !== ctx) return;
+    if (ctx.state === "running") {
+      this.disarmGesture();
+      this.setStatus(this.workerReady ? "listening" : "starting");
+    } else {
+      this.setStatus("needs-tap");
+      this.armGesture();
+    }
+  }
+
+  private armGesture(): void {
+    if (this.gesture) return;
+    const go = () => {
+      this.disarmGesture();
+      this.unlock();
+    };
+    this.gesture = go;
+    GESTURES.forEach((g) => window.addEventListener(g, go, { capture: true, passive: true }));
+  }
+
+  private disarmGesture(): void {
+    if (!this.gesture) return;
+    const go = this.gesture;
+    GESTURES.forEach((g) => window.removeEventListener(g, go, { capture: true }));
+    this.gesture = null;
+  }
+
+  private lost(reason: string): void {
+    if (!this.stream) return;
+    this.report({ event: "lost", reason });
+    this.teardown();
+    if (!this.wanted || !this.cfg) return;
+    const cfg = this.cfg;
+    // The OS took the microphone (call, Siri, screen lock): reopen when we are visible again.
+    if (document.visibilityState === "visible") setTimeout(() => this.wanted && void this.start(cfg), 1000);
+    else this.setStatus("starting");
+  }
+
+  private onVisible(): void {
+    if (document.visibilityState !== "visible" || !this.wanted || !this.cfg) return;
+    const track = this.stream?.getAudioTracks()[0];
+    if (!this.stream || !track || track.readyState === "ended") {
+      this.teardown();
+      void this.start(this.cfg);
+    } else {
+      void this.ensureRunning();
+    }
+  }
+
+  private teardown(): void {
+    this.endRecording?.();
+    this.sink = null;
+    this.endRecording = null;
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = null;
+    if (this.node) this.node.port.onmessage = null;
+    this.node = null;
+    if (this.ctx && this.ctx.state !== "closed") void this.ctx.close().catch(() => undefined);
+    this.ctx = null;
+    this.worker?.terminate();
+    this.worker = null;
+    this.workerReady = false;
+    this.loaded = "";
+    this.recent = [];
+    this.levels = [];
+  }
+
+  private post(msg: WorkerIn): void {
+    this.worker?.postMessage(msg);
+  }
+
+  private report(event: Record<string, unknown>): void {
+    try {
+      this.onReport?.(event);
+    } catch {
+      /* diagnostics only */
+    }
+  }
+
+  private setStatus(status: WakeStatus, detail = ""): void {
+    if (status === this.status && detail === this.detail) return;
+    this.status = status;
+    this.detail = detail;
+    if (status !== "starting") this.report({ event: "status", status, ...(detail ? { detail } : {}) });
+    this.subscribers.forEach((fn) => fn(status));
+  }
+}
+
+export const voiceListener = new VoiceListener();

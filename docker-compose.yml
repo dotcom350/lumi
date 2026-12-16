@@ -1,0 +1,125 @@
+# Lumi: self-hosted smart display.
+#
+#   Server only:              docker compose up -d
+#   Server + this device:     docker compose --profile device up -d
+#   With automatic HTTPS:     docker compose --profile tls up -d
+#
+# Ollama is NOT started here. Point LUMI_OLLAMA_URL at your existing install.
+
+name: lumi
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  backend:
+    build: ./backend
+    image: lumi/backend:${LUMI_VERSION:-latest}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LUMI_DATA_DIR: /data
+      LUMI_VOICE_ENGINE_URL: http://voice-engine:8200
+    volumes:
+      - data:/data
+      - ${LUMI_MUSIC_DIR:-./music}:/music:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # reach an Ollama running on the Docker host
+    networks: [internal]
+    depends_on:
+      voice-engine: { condition: service_started }
+    logging: *logging
+
+  frontend:
+    build: ./frontend
+    image: lumi/frontend:${LUMI_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      # LUMI_HTTP_BIND=127.0.0.1 keeps plain HTTP local-only (HTTPS through Caddy instead).
+      - "${LUMI_HTTP_BIND:-0.0.0.0}:${LUMI_HTTP_PORT:-8080}:80"
+    networks: [internal]
+    depends_on:
+      backend: { condition: service_healthy }
+    logging: *logging
+
+  voice-engine:
+    build: ./voice-engine
+    image: lumi/voice-engine:${LUMI_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      WHISPER_MODEL: ${LUMI_WHISPER_MODEL:-small}
+      WHISPER_DEVICE: ${LUMI_WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE_TYPE: ${LUMI_WHISPER_COMPUTE:-int8}
+    volumes:
+      - models:/models
+    networks: [internal]
+    logging: *logging
+
+  caddy:
+    profiles: ["tls"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      LUMI_DOMAIN: ${LUMI_DOMAIN:-localhost}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks: [internal]
+    depends_on:
+      frontend: { condition: service_started }
+    logging: *logging
+
+  # ---------------------------------------------------------------- device side
+  # Runs on the machine with the speaker / microphone / screen. Host networking is
+  # required for Spotify Connect (mDNS/Zeroconf multicast discovery).
+  spotify-engine:
+    profiles: ["device"]
+    build: ./spotify-engine
+    image: lumi/spotify-engine:${LUMI_VERSION:-latest}
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      SPOTIFY_DEVICE_NAME: ${LUMI_SPOTIFY_DEVICE_NAME:-Lumi}
+      SPOTIFY_BACKEND: ${LUMI_SPOTIFY_BACKEND:-pulseaudio}
+      SPOTIFY_OUTPUT_DEVICE: ${LUMI_SPOTIFY_OUTPUT_DEVICE:-}
+      SPOTIFY_ENGINE_BIND: 127.0.0.1:8300      # control API stays local to the device
+      SPOTIFY_ZEROCONF_PORT: "5354"
+      PULSE_SERVER: unix:/run/user/1000/pulse/native
+    devices: ["/dev/snd:/dev/snd"]
+    group_add: ["audio"]
+    volumes:
+      - spotify-cache:/data/spotify
+      - /run/user/1000/pulse:/run/user/1000/pulse
+    logging: *logging
+
+  device-agent:
+    profiles: ["device"]
+    build: ./device-agent
+    image: lumi/device-agent:${LUMI_VERSION:-latest}
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LUMI_SERVER_URL: ${LUMI_AGENT_SERVER_URL:-http://127.0.0.1:8080}
+      LUMI_DEVICE_TOKEN: ${LUMI_DEVICE_TOKEN:-}   # from Admin > Devices
+      LUMI_SPOTIFY_ENGINE_URL: http://127.0.0.1:8300
+      LUMI_ENABLE_VOICE: ${LUMI_ENABLE_VOICE:-1}
+      LUMI_ENABLE_MPV: "0"    # native mpv needs a display server; run the agent natively for that
+      PULSE_SERVER: unix:/run/user/1000/pulse/native
+    devices: ["/dev/snd:/dev/snd"]
+    group_add: ["audio"]
+    volumes:
+      - /run/user/1000/pulse:/run/user/1000/pulse
+      - agent-models:/root/.local/share/lumi/models
+    logging: *logging
+
+networks:
+  internal: {}
+
+volumes:
+  data: {}
+  models: {}
+  caddy-data: {}
+  spotify-cache: {}
+  agent-models: {}

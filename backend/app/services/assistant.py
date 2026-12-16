@@ -1,0 +1,714 @@
+"""Voice assistant pipeline: transcript -> language model (Ollama, or Meta Muse when
+selected) with structured tool calling -> real system actions -> spoken reply.
+
+The LLM never "pretends" to act: every action goes through a tool whose handler
+calls the media service, timers, hub, etc. Tool results (including errors) are fed
+back so the model can phrase an accurate answer.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import re
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from ..config import Config
+from . import chatgpt, gemini, meta_ai, nvidia, openai_compat, openrouter
+from .calendar import CalendarService
+from .hub import Hub
+from .media import MediaError, MediaService
+from .settings_store import SettingsStore
+from .speech import SpeechService
+from .timers import TimerService
+from .weather import WeatherService
+
+log = logging.getLogger("lumi.assistant")
+
+MAX_TOOL_ROUNDS = 4
+ROOM_PARAM = {"type": "string", "description": "Room or device name if the user names one, e.g. 'living room'. Omit otherwise."}
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "play_music",
+            "description": "Play music. Use for songs, artists, albums, genres or moods (e.g. 'relaxing music').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "What to play, e.g. 'Queen', 'Thriller', 'relaxing jazz'"},
+                    "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist", "any"]},
+                    "provider": {"type": "string", "enum": ["spotify", "youtube", "local", "default"]},
+                    "room": ROOM_PARAM,
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "play_playlist",
+            "description": "Play one of the user's own Spotify playlists. Omit name for their liked/favorite songs.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "shuffle": {"type": "boolean"}, "room": ROOM_PARAM},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "play_youtube",
+            "description": "Search YouTube and play the best matching video on the display.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "room": ROOM_PARAM},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "play_radio",
+            "description": "Play an internet radio station by name or genre.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}, "room": ROOM_PARAM},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "media_control",
+            "description": "Control current playback.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["play", "pause", "next", "previous", "stop", "shuffle_on", "shuffle_off", "repeat_off", "repeat_all", "repeat_one"]},
+                    "room": ROOM_PARAM,
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_volume",
+            "description": "Set the volume to an absolute percent, or change it relatively ('turn it up' = +10).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "level": {"type": "integer", "description": "Absolute volume 0-100"},
+                    "change": {"type": "integer", "description": "Relative change, e.g. 10 or -10"},
+                    "room": ROOM_PARAM,
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {"name": "now_playing", "description": "What is currently playing.", "parameters": {"type": "object", "properties": {}}},
+    },
+    {
+        "type": "function",
+        "function": {"name": "get_weather", "description": "Current weather and today's forecast.", "parameters": {"type": "object", "properties": {}}},
+    },
+    {
+        "type": "function",
+        "function": {"name": "get_time", "description": "Current local date and time.", "parameters": {"type": "object", "properties": {}}},
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_timer",
+            "description": "Start a countdown timer.",
+            "parameters": {
+                "type": "object",
+                "properties": {"seconds": {"type": "integer"}, "label": {"type": "string"}},
+                "required": ["seconds"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_timer",
+            "description": "Cancel timers. Cancels all timers on this device when no label is given.",
+            "parameters": {"type": "object", "properties": {"label": {"type": "string"}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "show_screen",
+            "description": "Navigate the display.",
+            "parameters": {
+                "type": "object",
+                "properties": {"screen": {"type": "string", "enum": ["home", "weather", "music", "search", "timers"]}},
+                "required": ["screen"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "display_sleep",
+            "description": "Turn the display off (sleep) or wake it. Playback continues.",
+            "parameters": {"type": "object", "properties": {"sleep": {"type": "boolean"}}, "required": ["sleep"]},
+        },
+    },
+]
+
+
+@dataclass
+class Brain:
+    """The language model the assistant talks to."""
+
+    provider: str  # "ollama" | "meta" | "omniroute" | "nvidia" | "openrouter" | "gemini" | "chatgpt"
+    model: str
+    url: str = ""
+    key: str = ""
+    reasoning: str = "low"
+    headers: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def label(self) -> str:
+        return BRAIN_LABELS.get(self.provider, "Ollama")
+
+    async def chat(self, client: httpx.AsyncClient, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> dict[str, Any]:
+        """One round; returns the assistant message (role, content, tool_calls)."""
+        if self.provider == "meta":
+            return await meta_ai.chat(self.key, self.model, messages, tools, self.reasoning)
+        if self.provider == "chatgpt":
+            return await chatgpt.respond(self.key, self.model, messages, tools, reasoning=self.reasoning, timeout=CLOUD_TIMEOUT_S)
+        if self.provider in OPENAI_GATEWAYS:
+            return await openai_compat.chat(self.url, self.key, self.model, messages, tools, timeout=CLOUD_TIMEOUT_S)
+        body: dict[str, Any] = {"model": self.model, "messages": messages, "stream": False, "keep_alive": "30m",
+                                "options": {"temperature": 0.3}}
+        if tools:
+            body["tools"] = tools
+        resp = await client.post(f"{self.url}/api/chat", json=body)
+        resp.raise_for_status()
+        return resp.json().get("message", {})
+
+    def tool_result(self, call: dict[str, Any], name: str, output: dict[str, Any]) -> dict[str, Any]:
+        content = json.dumps(output, ensure_ascii=False)
+        if self.provider != "ollama":  # OpenAI shape: results are matched by call id
+            return {"role": "tool", "tool_call_id": call.get("id", ""), "content": content}
+        return {"role": "tool", "tool_name": name, "content": content}
+
+
+BRAIN_LABELS = {"meta": "Meta Muse", "omniroute": "OmniRoute", "nvidia": "NVIDIA", "openrouter": "OpenRouter", "gemini": "Gemini",
+                "chatgpt": "ChatGPT"}
+OPENAI_GATEWAYS = ("omniroute", "nvidia", "openrouter", "gemini")
+# Tried in this order when the chosen one fails; OpenRouter serves NVIDIA's model when NVIDIA refuses the key.
+CLOUD_BRAINS = ("chatgpt", "nvidia", "openrouter", "gemini", "omniroute", "meta")
+CLOUD_TIMEOUT_S = 25  # a voice reply that takes longer is better answered by the next brain
+BRAIN_ERRORS = (httpx.HTTPError, meta_ai.MetaError, openai_compat.GatewayError, chatgpt.ChatGPTError)
+
+
+class Assistant:
+    def __init__(self, cfg: Config, store: SettingsStore, hub: Hub, media: MediaService, speech: SpeechService,
+                 weather: WeatherService, timers: TimerService, calendar: CalendarService) -> None:
+        self.cfg = cfg
+        self.store = store
+        self.hub = hub
+        self.media = media
+        self.speech = speech
+        self.weather = weather
+        self.timers = timers
+        self.calendar = calendar
+        self._history: dict[str, list[dict[str, Any]]] = {}
+        self.gateway_models = openai_compat.ModelCache()
+        self._handlers: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
+            "play_music": self._t_play_music,
+            "play_playlist": self._t_play_playlist,
+            "play_youtube": self._t_play_youtube,
+            "play_radio": self._t_play_radio,
+            "media_control": self._t_media_control,
+            "set_volume": self._t_set_volume,
+            "now_playing": self._t_now_playing,
+            "get_weather": self._t_weather,
+            "get_time": self._t_time,
+            "set_timer": self._t_set_timer,
+            "cancel_timer": self._t_cancel_timer,
+            "show_screen": self._t_show_screen,
+            "display_sleep": self._t_display_sleep,
+        }
+
+    # ------------------------------------------------------------------ pipeline
+    async def handle_audio(self, device_id: str, audio: bytes, filename: str, content_type: str,
+                           follow_up: bool = False) -> dict[str, Any]:
+        settings = await self.store.get()
+        await self.hub.set_assistant_state(device_id, "processing")
+        try:
+            stt = await self.speech.transcribe_for(audio, filename, content_type, settings)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("STT failed")
+            await self.hub.set_assistant_state(device_id, "error", message="Speech recognition is unavailable")
+            return {"ok": False, "error": f"stt: {exc}"}
+        text = (stt.get("text") or "").strip()
+        if stt.get("language") in ("en", "es"):
+            language = stt["language"]
+        else:
+            language = _guess_language(text, settings.general.language)
+        log.info("heard on %s (%s, %s ms%s): %r", device_id, stt.get("provider"), stt.get("latency_ms"),
+                 ", follow-up" if follow_up else "", text[:160])
+        if not text or _is_noise(text):
+            await self.hub.set_assistant_state(device_id, "idle")
+            return {"ok": True, "transcript": "", "reply": None}
+        return await self.handle_text(device_id, text, language=language, speak=True, follow_up=follow_up)
+
+    async def handle_text(self, device_id: str, text: str, language: str | None = None, speak: bool = True,
+                          follow_up: bool = False) -> dict[str, Any]:
+        settings = await self.store.get()
+        language = language or _guess_language(text, settings.general.language)
+        await self.hub.set_assistant_state(device_id, "processing", transcript=text)
+        actions: list[dict[str, Any]] = []
+        brains = await self.brains(settings)
+        for i, brain in enumerate(brains):
+            try:
+                reply = await self._converse(device_id, text, language, actions, brain, follow_up)
+                break
+            except BRAIN_ERRORS as exc:
+                log.warning("%s (%s) failed: %s", brain.label, brain.model, exc)
+                if actions or i == len(brains) - 1:  # never repeat actions already taken
+                    reply = _t(language, "I can't reach my language model right now.", "No puedo conectar con mi modelo de lenguaje ahora mismo.")
+                    await self.hub.set_assistant_state(device_id, "error", message=f"{brains[0].label} is unreachable", transcript=text)
+                    return await self._finish(device_id, text, reply, language, speak, actions, error=True)
+        if reply is None:  # heard without the wake word and not meant for us (TV, video, people talking)
+            log.info("ignored on %s: not addressed to the assistant", device_id)
+            await self.hub.set_assistant_state(device_id, "idle")
+            return {"ok": True, "transcript": text, "reply": None, "ignored": True}
+        # A quick confirmation is in the user's language whatever the title in it (e.g. "Playing La Bamba").
+        quick = bool(actions) and reply == _quick_reply(actions[-1:], language, settings.voice.user_title)
+        return await self._finish(device_id, text, reply, language, speak, actions, voice_language=language if quick else None)
+
+    async def _finish(self, device_id: str, text: str, reply: str, language: str, speak: bool,
+                      actions: list[dict[str, Any]], error: bool = False, voice_language: str | None = None) -> dict[str, Any]:
+        settings = await self.store.get()
+        result: dict[str, Any] = {"ok": not error, "transcript": text, "reply": reply, "language": language, "actions": actions,
+                                  # A question keeps the conversation open: the display listens again without the wake word.
+                                  "expects_reply": not error and (reply or "").rstrip().endswith("?")}
+        log.info("replied on %s: %r (tools: %s)", device_id, (reply or "")[:160], ", ".join(a.get("tool", "?") for a in actions) or "none")
+        if speak and reply:
+            try:
+                # The voice of the language the reply is actually in.
+                clip = await self.speech.synthesize(reply, voice_language or _guess_language(reply, language), settings)
+                result["audio_url"] = f"/api/assistant/clips/{clip.id}"
+                result["tts_provider"] = clip.provider
+            except Exception as exc:  # noqa: BLE001
+                log.warning("TTS failed: %s", exc)
+        await self.hub.set_assistant_state(
+            device_id,
+            "speaking" if result.get("audio_url") else ("error" if error else "responded"),
+            transcript=text,
+            reply=reply,
+            audio_url=result.get("audio_url"),
+        )
+        return result
+
+    async def brain(self, settings: Any | None = None) -> Brain:
+        """The selected cloud brain when it is set up, otherwise Ollama."""
+        settings = settings or await self.store.get()
+        v = settings.voice
+        if v.llm_provider != "ollama":
+            brain = await self._cloud_brain(v.llm_provider, v)
+            if brain:
+                return brain
+            for name in CLOUD_BRAINS:  # e.g. the ChatGPT session ended: another cloud brain before Ollama
+                if name != v.llm_provider and (brain := await self._cloud_brain(name, v)):
+                    log.info("%s selected but it isn't available; using %s", BRAIN_LABELS.get(v.llm_provider), brain.label)
+                    return brain
+            log.info("%s selected but it isn't set up (API key / URL / model); using Ollama", BRAIN_LABELS.get(v.llm_provider))
+        headers = {}
+        api_key = await self.store.get_secret("ollama_api_key") or self.cfg.ollama_api_key
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        return Brain("ollama", v.ollama_model or self.cfg.ollama_model, url=(v.ollama_url or self.cfg.ollama_url).rstrip("/"), headers=headers)
+
+    async def brains(self, settings: Any | None = None) -> list[Brain]:
+        """The selected brain, then the other cloud brains that are set up (fallbacks)."""
+        settings = settings or await self.store.get()
+        first = await self.brain(settings)
+        found = [first]
+        if first.provider != "ollama":
+            for name in CLOUD_BRAINS:
+                if name != first.provider and (brain := await self._cloud_brain(name, settings.voice)):
+                    found.append(brain)
+        return found
+
+    async def _cloud_brain(self, name: str, v: Any) -> Brain | None:
+        if name == "chatgpt":
+            try:
+                token = await chatgpt.access_token(self.store)
+                if not token:
+                    return None
+                model = chatgpt.pick_model(await chatgpt.list_models(token), v.chatgpt_model)
+            except BRAIN_ERRORS as exc:
+                log.warning("ChatGPT unavailable: %s", exc)
+                return None
+            return Brain("chatgpt", model, key=token, reasoning=v.chatgpt_reasoning) if model else None
+        if name == "nvidia":
+            key = await self.store.get_secret(nvidia.NVIDIA_SECRET)
+            model = v.nvidia_model or nvidia.DEFAULT_MODEL
+            return Brain("nvidia", model, url=nvidia.NVIDIA_URL, key=key) if key and model else None
+        if name == "openrouter":
+            key = await self.store.get_secret(openrouter.OPENROUTER_SECRET)
+            if not key:
+                return None
+            wanted = v.nvidia_model or nvidia.DEFAULT_MODEL
+            try:
+                model = openrouter.same_model(wanted, await openrouter.chat_models())
+            except (httpx.HTTPError, openrouter.OpenRouterError) as exc:
+                log.warning("OpenRouter model list unavailable: %s", exc)
+                model = openrouter.DEFAULT_CHAT_MODEL
+            return Brain("openrouter", model, url=openrouter.API, key=key)
+        if name == "gemini":
+            key = await self.store.get_secret(gemini.GEMINI_SECRET)
+            return Brain("gemini", v.gemini_model or gemini.CHAT_MODEL, url=gemini.GEMINI_OPENAI, key=key) if key else None
+        if name == "omniroute":
+            url = v.omniroute_url.strip().rstrip("/")
+            if not url:
+                return None
+            key = await self.store.get_secret(openai_compat.OMNI_SECRET)
+            model = v.omniroute_model
+            if not model:
+                try:
+                    model = openai_compat.best_model(await self.gateway_models.models(url, key)) or ""
+                except BRAIN_ERRORS as exc:
+                    log.warning("OmniRoute model list unavailable: %s", exc)
+            return Brain("omniroute", model, url=url, key=key or "") if model else None
+        if name == "meta":
+            key = await self.store.get_secret(meta_ai.META_SECRET)
+            return Brain("meta", v.meta_model or meta_ai.META_MODELS[0], key=key, reasoning=v.meta_reasoning) if key else None
+        return None
+
+    async def probe(self, language: str = "en") -> dict[str, Any]:
+        """Ask the configured model for a one-line greeting (admin "test" button)."""
+        settings = await self.store.get()
+        brain = await self.brain(settings)
+        prompt = _t(language, "Say hello in one short sentence.", "Saluda en una frase corta.")
+        messages = [{"role": "system", "content": self._system_prompt(settings, language)}, {"role": "user", "content": prompt}]
+        started = time.perf_counter()
+        async with httpx.AsyncClient(timeout=90, headers=brain.headers) as client:
+            msg = await brain.chat(client, messages, None)
+        return {"provider": brain.provider, "model": brain.model, "reply": _strip_markup(msg.get("content") or ""),
+                "latency_ms": round((time.perf_counter() - started) * 1000)}
+
+    async def _converse(self, device_id: str, text: str, language: str, actions: list[dict[str, Any]], brain: Brain,
+                        follow_up: bool = False) -> str | None:
+        """The reply, or None when a follow-up turn wasn't addressed to the assistant."""
+        settings = await self.store.get()
+        history = self._history.setdefault(device_id, [])[-6:]
+        system = self._system_prompt(settings, language)
+        if follow_up:
+            system += (
+                " The display kept listening after your last reply, so the latest message was heard without the wake word "
+                "and may not be meant for you: a TV, video or song playing, or people talking among themselves. "
+                f"If it is not plausibly said to you (an answer to you, a request, or a remark to you), reply with exactly {IGNORE} and nothing else."
+            )
+        messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
+        reply = ""
+        async with httpx.AsyncClient(timeout=90, headers=brain.headers) as client:
+            for _ in range(MAX_TOOL_ROUNDS):
+                msg = await brain.chat(client, messages, TOOLS)
+                calls = msg.get("tool_calls") or []
+                messages.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")})
+                if not calls:
+                    reply = (msg.get("content") or "").strip()
+                    break
+                for call in calls:
+                    fn = call.get("function", {})
+                    name = fn.get("name", "")
+                    args = fn.get("arguments") or {}
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except json.JSONDecodeError:
+                            args = {}
+                    output = await self.run_tool(device_id, name, args, language)
+                    actions.append({"tool": name, "args": args, "result": output})
+                    messages.append(brain.tool_result(call, name, output))
+                # A plain action that worked is confirmed right away, without another model round.
+                quick = _quick_reply(actions[-len(calls):], language, settings.voice.user_title)
+                if quick:
+                    reply = quick
+                    break
+            else:
+                reply = reply or _t(language, "Done.", "Hecho.")
+        reply = _strip_markup(reply)
+        if follow_up and _IGNORED.match(reply):
+            if not actions:
+                return None  # kept out of the history too
+            reply = _t(language, "Done.", "Hecho.")
+        self._history[device_id] = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": reply}][-6:]
+        return reply
+
+    def _system_prompt(self, settings: Any, language: str) -> str:
+        name = settings.general.assistant_name
+        lang = "Spanish" if language == "es" else "English"
+        brevity = "one short sentence" if settings.voice.response_style == "brief" else "two or three sentences"
+        title = settings.voice.user_title.strip()
+        return (
+            f"You are {name}, a voice assistant on a smart display at home, in a spoken back-and-forth conversation. "
+            f"Answer in {lang} (the language the user speaks; if their message is clearly in the other of English or Spanish, use that one), "
+            f"in {brevity}, plain spoken text with no markdown, lists or emoji. "
+            + (f"Address the user as “{title}” (in English use the equivalent, e.g. “sir”). " if title else "")
+            + "Use the tools for any action (music, video, volume, timers, screens, weather, time). "
+            "If a request is missing what you need to act (e.g. “open YouTube” or “play something” without saying what), "
+            "ask one short question instead of guessing; the user answers right away without the wake word, "
+            "and earlier turns of the conversation give you the context. "
+            "Never claim you did something unless a tool returned ok=true; if a tool returns an error, explain it briefly. "
+            f"The default music provider is {settings.media.default_music_provider}. "
+            "Convert spoken durations to seconds for timers."
+        )
+
+    async def run_tool(self, device_id: str, name: str, args: dict[str, Any], language: str) -> dict[str, Any]:
+        handler = self._handlers.get(name)
+        if not handler:
+            return {"ok": False, "error": f"unknown tool {name}"}
+        try:
+            return {"ok": True, **(await handler(device_id, language=language, **_clean_args(args)))}
+        except MediaError as exc:
+            return {"ok": False, "error": str(exc)}
+        except TypeError as exc:
+            return {"ok": False, "error": f"bad arguments: {exc}"}
+        except Exception as exc:  # noqa: BLE001
+            log.exception("tool %s failed", name)
+            return {"ok": False, "error": str(exc)}
+
+    async def _target(self, device_id: str, room: str | None) -> str:
+        return await self.hub.resolve_target(room, device_id)
+
+    # ------------------------------------------------------------------ tools
+    async def _t_play_music(self, device_id: str, query: str, kind: str | None = None, provider: str | None = None,
+                            room: str | None = None, language: str = "en") -> dict[str, Any]:
+        settings = await self.store.get()
+        prov = provider if provider in ("spotify", "youtube", "local") else settings.media.default_music_provider
+        target = await self._target(device_id, room)
+        k = None if kind in (None, "any") else kind
+        if prov == "youtube":
+            k = "music"
+        result = await self.media.play(target, prov, query=query, kind=k)
+        return {"playing": result, "device": target}
+
+    async def _t_play_playlist(self, device_id: str, name: str | None = None, shuffle: bool | None = None,
+                               room: str | None = None, language: str = "en") -> dict[str, Any]:
+        target = await self._target(device_id, room)
+        kind = "playlist" if name else "liked"
+        result = await self.media.play(target, "spotify", query=name, kind=kind, shuffle=shuffle)
+        return {"playing": result}
+
+    async def _t_play_youtube(self, device_id: str, query: str, room: str | None = None, language: str = "en") -> dict[str, Any]:
+        target = await self._target(device_id, room)
+        return {"playing": await self.media.play(target, "youtube", query=query)}
+
+    async def _t_play_radio(self, device_id: str, query: str, room: str | None = None, language: str = "en") -> dict[str, Any]:
+        target = await self._target(device_id, room)
+        return {"playing": await self.media.play(target, "radio", query=query)}
+
+    async def _t_media_control(self, device_id: str, action: str, room: str | None = None, language: str = "en") -> dict[str, Any]:
+        target = await self._target(device_id, room)
+        mapping = {
+            "shuffle_on": ("shuffle", True), "shuffle_off": ("shuffle", False),
+            "repeat_off": ("repeat", "off"), "repeat_all": ("repeat", "context"), "repeat_one": ("repeat", "track"),
+        }
+        act, value = mapping.get(action, (action, None))
+        return await self.media.control(target, act, value)
+
+    async def _t_set_volume(self, device_id: str, level: int | None = None, change: int | None = None,
+                            room: str | None = None, language: str = "en") -> dict[str, Any]:
+        target = await self._target(device_id, room)
+        if level is None and change is None:
+            change = 10
+        new = level if level is not None else self.media.current_volume(target) + int(change or 0)
+        new = max(0, min(100, int(new)))
+        await self.media.control(target, "volume", new)
+        return {"volume": new}
+
+    async def _t_now_playing(self, device_id: str, language: str = "en") -> dict[str, Any]:
+        return {"now_playing": self.media.now_playing(device_id)}
+
+    async def _t_weather(self, device_id: str, language: str = "en") -> dict[str, Any]:
+        s = (await self.store.get()).general
+        if s.weather_latitude is None or s.weather_longitude is None:
+            return {"ok": False, "error": "No weather location configured in settings"}
+        w = await self.weather.current(s.weather_latitude, s.weather_longitude, s.temperature_unit, language)
+        await self.hub.to_displays(device_id, {"type": "navigate", "screen": "weather"})
+        return {"location": s.weather_location_name, "now": f"{w['temperature']}{w['unit']} {w['description']}",
+                "high": w["today"]["max"], "low": w["today"]["min"], "rain_chance": w["today"]["precipitation"]}
+
+    async def _t_time(self, device_id: str, language: str = "en") -> dict[str, Any]:
+        s = (await self.store.get()).general
+        tz = ZoneInfo(s.timezone) if s.timezone else None
+        now = dt.datetime.now(tz) if tz else dt.datetime.now().astimezone()
+        return {"iso": now.isoformat(timespec="minutes"), "weekday": now.strftime("%A"), "clock_format": s.clock_format}
+
+    async def _t_set_timer(self, device_id: str, seconds: int, label: str = "", language: str = "en") -> dict[str, Any]:
+        timer = await self.timers.create(device_id, float(seconds), label or "")
+        await self.hub.to_displays(device_id, {"type": "timers", "timers": await self.timers.list(device_id)})
+        return {"timer_id": timer["id"], "seconds": seconds}
+
+    async def _t_cancel_timer(self, device_id: str, label: str | None = None, language: str = "en") -> dict[str, Any]:
+        timers = await self.timers.list(device_id)
+        targets = [t for t in timers if not label or label.lower() in t["label"].lower()]
+        for t in targets:
+            await self.timers.cancel(t["id"])
+        await self.hub.to_displays(device_id, {"type": "timers", "timers": await self.timers.list(device_id)})
+        return {"cancelled": len(targets)}
+
+    async def _t_show_screen(self, device_id: str, screen: str, language: str = "en") -> dict[str, Any]:
+        sent = await self.hub.to_displays(device_id, {"type": "navigate", "screen": screen})
+        if not sent:
+            raise MediaError("No display is connected")
+        return {"screen": screen}
+
+    async def _t_display_sleep(self, device_id: str, sleep: bool, language: str = "en") -> dict[str, Any]:
+        await self.hub.to_displays(device_id, {"type": "display", "sleep": sleep})
+        try:
+            await self.hub.agent_rpc(device_id, "system.display_power", {"on": not sleep}, timeout=4)
+        except Exception:  # noqa: BLE001 - backlight control is optional; the UI still dims
+            pass
+        return {"sleep": sleep}
+
+
+# ---------------------------------------------------------------------- helpers
+_NOISE = {"", "you", "thank you.", "thanks for watching!", "gracias.", "subtítulos realizados por la comunidad de amara.org"}
+
+
+IGNORE = "IGNORE"
+_IGNORED = re.compile(r"^\W*ignore\W*$", re.IGNORECASE)
+
+
+def _is_noise(text: str) -> bool:
+    """Speech recognition hallucinates stock phrases on silence, and turns music or a TV into text in
+    other scripts (Arabic, Chinese…). Lumi is spoken to in English or Spanish: drop those."""
+    if text.strip().lower() in _NOISE or len(re.sub(r"\W", "", text)) < 2:
+        return True
+    letters = [c for c in text if c.isalpha()]
+    latin = sum(1 for c in letters if c.isascii() or "LATIN" in unicodedata.name(c, ""))
+    return latin < len(letters) / 2
+
+
+_ES_WORDS = frozenset(
+    "el la los las del de que qué en un una unos unas por para con sin pon ponme pónme quiero quisiera está estás es son y "
+    "mi tu su al lo como cómo cuál cuál cuánto cuánta cuándo dónde quién hora tiempo clima música canción canciones volumen "
+    "pantalla inicio regresa vuelve vuelva apaga enciende prende sube baja reproduce abre busca dime hola gracias favor "
+    "otra otro esto eso esta este ahora hoy mañana noche día video vídeo algo nada también pero muy más menos sí "
+    "temporizador alarma minutos segundos radio pausa siguiente anterior quita cambia escucha dice solamente solo parte "
+    "puedes podrías quiero dame ponle súbele bájale".split()
+)
+_EN_WORDS = frozenset(
+    "the an of to is are was what what's whats how play open turn set please my it this that and for you can could "
+    "would time weather volume music song songs show stop pause next go back home screen i i'm want some up down "
+    "from with without on off timer minutes seconds radio video videos something nothing now today tomorrow tonight "
+    "who where when which thanks thank hello hi hey".split()
+)
+
+
+def _guess_language(text: str, default: str) -> str:
+    """English or Spanish, from the words used (cloud speech recognition doesn't say)."""
+    t = text.lower()
+    words = re.findall(r"[a-záéíóúüñ']+", t)
+    es = sum(w in _ES_WORDS for w in words) + 2 * len(re.findall(r"[¿¡ñáéíóú]", t))
+    en = sum(w in _EN_WORDS for w in words)
+    if es == en:
+        return default
+    return "es" if es > en else "en"
+
+
+def _t(lang: str, en: str, es: str) -> str:
+    return es if lang == "es" else en
+
+
+_CONTROL_SAID = {
+    "play": ("Resuming", "Reanudando"), "pause": ("Paused", "En pausa"), "stop": ("Stopped", "Detenido"),
+    "next": ("Next one", "Siguiente"), "previous": ("Previous one", "Anterior"),
+    "shuffle_on": ("Shuffle on", "Aleatorio activado"), "shuffle_off": ("Shuffle off", "Aleatorio desactivado"),
+    "repeat_off": ("Repeat off", "Repetición desactivada"), "repeat_all": ("Repeating all", "Repitiendo todo"),
+    "repeat_one": ("Repeating this one", "Repitiendo esta"),
+}
+_TITLE_IN_ENGLISH = {"señor": "sir", "senor": "sir", "señora": "ma'am", "senora": "ma'am", "señorita": "miss", "jefe": "boss"}
+
+
+def _address(title: str, language: str) -> str:
+    title = (title or "").strip()
+    return _TITLE_IN_ENGLISH.get(title.lower(), title) if language != "es" else title
+
+
+def _speakable_title(title: Any) -> str:
+    """A track/video title as it reads aloud: without (Official Video), [4K], hashtags, emoji or a long tail."""
+    t = re.sub(r"[(\[{【].*?[)\]}】]", " ", str(title or ""))
+    t = re.split(r"\s[|•]+\s|\s//\s", t)[0]
+    t = re.sub(r"#\S+", " ", t)
+    t = "".join(c for c in t if c.isalnum() or c.isspace() or c in "'’.,&-:!¡/")
+    t = re.sub(r"\s+", " ", t).strip(" -:,.")
+    return t if len(t) <= 70 else t[:70].rsplit(" ", 1)[0]
+
+
+def _duration(seconds: Any, language: str) -> str:
+    try:
+        total = max(1, int(float(seconds)))
+    except (TypeError, ValueError):
+        return ""
+    h, rest = divmod(total, 3600)
+    m, s = divmod(rest, 60)
+    units = ((h, "hour", "hora", "una"), (m, "minute", "minuto", "un"), (s, "second", "segundo", "un"))
+    parts = []
+    for n, en, es, one in units:
+        if n:
+            parts.append(_t(language, f"{n} {en}{'s' if n != 1 else ''}", f"{one if n == 1 else n} {es}{'s' if n != 1 else ''}"))
+    return _t(language, " and ", " y ").join(parts)
+
+
+def _quick_reply(done: list[dict[str, Any]], language: str, title: str) -> str | None:
+    """The spoken confirmation of one plain action that worked (volume, play, pause, timer, screen),
+    so the model isn't asked again just to say it. None: let the model answer."""
+    if len(done) != 1 or not (done[0].get("result") or {}).get("ok"):
+        return None
+    name, args, out = done[0]["tool"], done[0].get("args") or {}, done[0]["result"]
+    phrase = ""
+    if name == "set_volume" and isinstance(out.get("volume"), int):
+        phrase = _t(language, f"Volume at {out['volume']} percent", f"Volumen al {out['volume']} por ciento")
+    elif name == "media_control" and args.get("action") in _CONTROL_SAID:
+        phrase = _t(language, *_CONTROL_SAID[args["action"]])
+    elif name == "play_playlist" and not args.get("name"):
+        phrase = _t(language, "Playing your liked songs", "Reproduciendo tus canciones favoritas")
+    elif name in ("play_music", "play_youtube", "play_radio", "play_playlist"):
+        playing = out.get("playing") if isinstance(out.get("playing"), dict) else {}
+        said = _speakable_title(playing.get("title"))
+        phrase = _t(language, f"Playing {said}", f"Reproduciendo {said}") if said else ""
+    elif name == "set_timer" and not args.get("label"):  # a named timer ("pasta") reads better from the model
+        said = _duration(out.get("seconds"), language)
+        phrase = _t(language, f"Timer set for {said}", f"Temporizador de {said} en marcha") if said else ""
+    elif name == "show_screen":
+        phrase = _t(language, "Done", "Listo")
+    if not phrase:
+        return None
+    addr = _address(title, language)
+    return f"{phrase}, {addr}." if addr else f"{phrase}."
+
+
+def _strip_markup(text: str) -> str:
+    text = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S)  # reasoning models
+    text = re.sub(r"[*_`#>]+", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _clean_args(args: dict[str, Any]) -> dict[str, Any]:
+    """Drop empty strings/nulls that small models like to emit for optional params."""
+    return {k: v for k, v in args.items() if v not in (None, "", "null")}

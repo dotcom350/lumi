@@ -1,0 +1,138 @@
+"""SQLite persistence (single shared aiosqlite connection, WAL mode)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import aiosqlite
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS secrets (
+    key TEXT PRIMARY KEY,
+    value BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    room TEXT NOT NULL DEFAULT '',
+    token_hash TEXT NOT NULL,
+    config TEXT NOT NULL DEFAULT '{}',
+    last_seen REAL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pairing_codes (
+    code TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS display_tokens (
+    token_hash TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admin_sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS timers (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    duration_s REAL NOT NULL,
+    ends_at REAL NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wallpapers (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS local_tracks (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL DEFAULT '',
+    album TEXT NOT NULL DEFAULT '',
+    duration_s REAL,
+    has_art INTEGER NOT NULL DEFAULT 0,
+    mtime REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_local_tracks_search ON local_tracks(title, artist, album);
+CREATE TABLE IF NOT EXISTS play_history (
+    provider TEXT NOT NULL,
+    uri TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    subtitle TEXT NOT NULL DEFAULT '',
+    artwork TEXT,
+    kind TEXT NOT NULL DEFAULT '',
+    plays INTEGER NOT NULL DEFAULT 1,
+    played_at REAL NOT NULL,
+    PRIMARY KEY (provider, uri)
+);
+CREATE INDEX IF NOT EXISTS idx_play_history_recent ON play_history(played_at DESC);
+CREATE TABLE IF NOT EXISTS playback_resume (
+    device_id TEXT PRIMARY KEY,
+    command TEXT NOT NULL,
+    position_ms INTEGER NOT NULL DEFAULT 0,
+    playing INTEGER NOT NULL DEFAULT 1,
+    updated_at REAL NOT NULL
+);
+"""
+
+
+class Database:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._conn: aiosqlite.Connection | None = None
+
+    async def connect(self) -> None:
+        self._conn = await aiosqlite.connect(self.path)
+        self._conn.row_factory = aiosqlite.Row
+        await self._conn.execute("PRAGMA journal_mode=WAL")
+        await self._conn.execute("PRAGMA foreign_keys=ON")
+        await self._conn.executescript(SCHEMA)
+        await self._conn.commit()
+
+    async def close(self) -> None:
+        if self._conn:
+            await self._conn.close()
+            self._conn = None
+
+    @property
+    def conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise RuntimeError("Database not connected")
+        return self._conn
+
+    async def execute(self, sql: str, params: tuple | dict = ()) -> None:
+        await self.conn.execute(sql, params)
+        await self.conn.commit()
+
+    async def executemany(self, sql: str, rows: list[tuple]) -> None:
+        await self.conn.executemany(sql, rows)
+        await self.conn.commit()
+
+    async def fetchone(self, sql: str, params: tuple | dict = ()) -> dict[str, Any] | None:
+        async with self.conn.execute(sql, params) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+    async def fetchall(self, sql: str, params: tuple | dict = ()) -> list[dict[str, Any]]:
+        async with self.conn.execute(sql, params) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+
+def dumps(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"))
+
+
+def loads(value: str | None, default: Any = None) -> Any:
+    if value is None:
+        return default
+    return json.loads(value)

@@ -1,0 +1,542 @@
+"""Display-facing API (device token or admin session)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import ipaddress
+import logging
+import socket
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+import httpx
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel
+
+from ..auth import Principal, device_scope, require_device_or_admin
+from ..context import ctx
+from ..models import MediaCommand, PlayRequest, TextCommand
+from ..services.media import MediaError
+from ..services.spotify_web import SpotifyNotLinked
+from ..services.levels import BANDS, FPS
+from ..services.streams import StreamError, open_feed, open_radio, pcm_from
+from ..services.wallpapers import COLLECTIONS
+
+log = logging.getLogger("lumi.api")
+router = APIRouter(prefix="/api")
+
+MAX_UTTERANCE_BYTES = 8 * 1024 * 1024
+MAX_ART_BYTES = 6 * 1024 * 1024
+ART_MISS_TTL_S = 24 * 3600
+ART_MAX_REDIRECTS = 3
+ART_USER_AGENT = "Lumi/0.1 (artwork proxy)"
+
+
+@router.get("/me")
+async def me(p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    if p.admin:
+        return {"admin": True, "device": None}
+    dev = await ctx().hub.device_out(p.device_id)  # type: ignore[arg-type]
+    return {"admin": False, "device": dev.model_dump() if dev else None}
+
+
+@router.get("/settings")
+async def get_settings(_: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    return (await ctx().store.get()).model_dump()
+
+
+# ---------------------------------------------------------------------- ambient
+@router.get("/weather")
+async def weather(_: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    s = (await ctx().store.get()).general
+    if s.weather_latitude is None or s.weather_longitude is None:
+        raise HTTPException(404, "Weather location not configured")
+    try:
+        data = await ctx().weather.current(s.weather_latitude, s.weather_longitude, s.temperature_unit, s.language)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Weather service unavailable: {exc}") from exc
+    return {**data, "location": s.weather_location_name}
+
+
+@router.get("/events")
+async def events(_: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    url = (await ctx().store.get()).general.calendar_ics_url
+    if not url:
+        return []
+    try:
+        return await ctx().calendar.upcoming(url)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Calendar unavailable: {exc}") from exc
+
+
+@router.get("/timers")
+async def timers(p: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    return await ctx().timers.list(p.device_id)
+
+
+@router.delete("/timers/{timer_id}")
+async def cancel_timer(timer_id: str, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    ok = await ctx().timers.cancel(timer_id)
+    if p.device_id:
+        await ctx().hub.to_displays(p.device_id, {"type": "timers", "timers": await ctx().timers.list(p.device_id)})
+    return {"ok": ok}
+
+
+# ---------------------------------------------------------------------- wallpapers
+@router.get("/wallpapers")
+async def wallpapers(_: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    custom = await ctx().db.fetchall("SELECT id, filename, created_at FROM wallpapers ORDER BY created_at DESC")
+    return {
+        "commons": [{"id": k, "label": v["label"]} for k, v in COLLECTIONS.items()],
+        "custom": [{"id": c["id"], "url": f"/api/wallpapers/custom/{c['id']}"} for c in custom],
+    }
+
+
+@router.get("/wallpapers/commons/{collection}")
+async def commons(collection: str, _: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    try:
+        return await ctx().wallpapers.list(collection)
+    except KeyError as exc:
+        raise HTTPException(404, "Unknown collection") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"Wikimedia Commons unavailable: {exc}") from exc
+
+
+@router.get("/wallpapers/files/{filename}")
+async def commons_file(filename: str) -> FileResponse:
+    # Public: freely licensed Commons images, no user data.
+    path = ctx().wallpapers.file_path(filename)
+    if not path:
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=604800, immutable"})
+
+
+@router.get("/wallpapers/custom/{wid}")
+async def custom_wallpaper(wid: str, _: Principal = Depends(require_device_or_admin)) -> FileResponse:
+    row = await ctx().db.fetchone("SELECT * FROM wallpapers WHERE id = ?", (wid,))
+    if not row:
+        raise HTTPException(404)
+    path = ctx().cfg.wallpaper_dir / row["filename"]
+    if not path.exists():
+        raise HTTPException(404)
+    return FileResponse(path, media_type=row["content_type"], headers={"Cache-Control": "private, max-age=86400"})
+
+
+# ---------------------------------------------------------------------- search
+DISCOVER_PROVIDERS = ("spotify", "youtube", "radio", "local")
+
+
+@router.get("/discover")
+async def discover(
+    providers: str = "spotify,youtube,radio,local",
+    _: Principal = Depends(require_device_or_admin),
+) -> dict[str, Any]:
+    """The search screen before typing: recently played + recommendations per provider."""
+    c = ctx()
+    general = (await c.store.get()).general
+    language = general.language
+    near = (general.weather_latitude, general.weather_longitude) if general.weather_latitude is not None and general.weather_longitude is not None else None
+    wanted = [p for p in DISCOVER_PROVIDERS if p in {x.strip() for x in providers.split(",")}]
+    tasks: dict[str, Any] = {}
+    if "spotify" in wanted and c.spotify.configured and await c.spotify.linked():
+        tasks["spotify"] = c.discover.recommend("spotify", language)
+    if "youtube" in wanted:
+        tasks["youtube"] = c.discover.recommend("youtube", language)
+    if "radio" in wanted:
+        tasks["radio"] = c.discover.recommend("radio", language, near)
+    if "local" in wanted and c.local.available:
+        tasks["local"] = c.discover.recommend("local", language)
+    results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    out: dict[str, Any] = {"recent": {}, "results": {}, "errors": {}, "unavailable": []}
+    for p in wanted:
+        out["recent"][p] = await c.history.recent(p)
+    for name, res in zip(tasks, results):
+        if isinstance(res, Exception):
+            log.info("discover %s failed: %s", name, res)
+            out["errors"][name] = "Recommendations are unavailable right now"
+        else:
+            out["results"][name] = res
+    if "spotify" in wanted and "spotify" not in tasks:
+        out["unavailable"].append("spotify")
+    return out
+
+
+@router.get("/history/recent")
+async def history_recent(
+    limit: int = Query(12, ge=1, le=40),
+    _: Principal = Depends(require_device_or_admin),
+) -> list[dict[str, Any]]:
+    """Latest plays across every provider (home screen "continue listening")."""
+    return await ctx().history.recent(None, limit)
+
+
+@router.get("/search")
+async def search(
+    q: str = Query(min_length=1, max_length=200),
+    providers: str = "spotify,youtube,radio,local",
+    _: Principal = Depends(require_device_or_admin),
+) -> dict[str, Any]:
+    c = ctx()
+    wanted = {p.strip() for p in providers.split(",")}
+    tasks: dict[str, Any] = {}
+    if "spotify" in wanted and c.spotify.configured and await c.spotify.linked():
+        tasks["spotify"] = c.spotify.search(q)
+    if "youtube" in wanted:
+        tasks["youtube"] = c.youtube.search(q)
+    if "radio" in wanted:
+        tasks["radio"] = c.radio.search(q)
+    if "local" in wanted and c.local.available:
+        tasks["local"] = c.local.search(q)
+    results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+    out: dict[str, Any] = {"results": {}, "errors": {}, "unavailable": []}
+    for name, res in zip(tasks, results):
+        if isinstance(res, Exception):
+            log.info("search %s failed: %s", name, res)
+            out["errors"][name] = str(res) if isinstance(res, SpotifyNotLinked) else "Search failed"
+        else:
+            out["results"][name] = res
+    if "spotify" in wanted and "spotify" not in tasks:
+        out["unavailable"].append("spotify")
+    if "local" in wanted and "local" not in tasks:
+        out["unavailable"].append("local")
+    return out
+
+
+# ---------------------------------------------------------------------- media
+@router.post("/media/{device_id}/play")
+async def play(device_id: str, body: PlayRequest, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    device_scope(p, device_id)
+    meta = {"title": body.title, "subtitle": body.subtitle, "artwork": body.artwork, "id": body.uri}
+    try:
+        return await ctx().media.play(device_id, body.provider, uri=body.uri or body.context_uri, query=body.query,
+                                      meta={k: v for k, v in meta.items() if v})
+    except MediaError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/media/{device_id}/control")
+async def control(device_id: str, body: MediaCommand, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    device_scope(p, device_id)
+    try:
+        return await ctx().media.control(device_id, body.action, body.value)
+    except MediaError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/media/{device_id}/queue")
+async def queue(device_id: str, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    device_scope(p, device_id)
+    c = ctx()
+    live = c.hub.live.get(device_id)
+    active = live.active_provider if live else None
+    if active == "spotify":
+        if not (c.spotify.configured and await c.spotify.linked()):
+            return {"provider": "spotify", "supported": False, "reason": "Link a Spotify account in the admin dashboard to see the queue", "items": []}
+        try:
+            return {"provider": "spotify", "supported": True, "items": await c.spotify.queue()}
+        except Exception as exc:  # noqa: BLE001
+            return {"provider": "spotify", "supported": False, "reason": str(exc), "items": []}
+    if live and live.browser_player:
+        return {"provider": live.browser_player.get("provider"), "supported": True, "items": live.browser_player.get("queue") or []}
+    if live and live.mpv:
+        return {"provider": "youtube", "supported": True, "items": live.mpv.get("queue") or []}
+    return {"provider": None, "supported": False, "items": []}
+
+
+@router.get("/spotify/playlists")
+async def spotify_playlists(_: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    try:
+        return await ctx().spotify.playlists()
+    except SpotifyNotLinked as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+class MicBody(BaseModel):
+    muted: bool
+
+
+@router.post("/devices/{device_id}/mic")
+async def mic(device_id: str, body: MicBody, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    device_scope(p, device_id)
+    hub = ctx().hub
+    hub._live(device_id).mic_muted = body.muted
+    delivered = await hub.notify_agent(device_id, {"type": "mic", "muted": body.muted})
+    await hub.to_displays(device_id, {"type": "mic", "muted": body.muted})
+    return {"muted": body.muted, "agent": delivered}
+
+
+@router.post("/devices/{device_id}/listen")
+async def listen(device_id: str, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """Tap-to-talk using the device microphone (agent), without the wake word."""
+    device_scope(p, device_id)
+    try:
+        await ctx().hub.agent_rpc(device_id, "voice.listen", {}, timeout=4)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(409, str(exc)) from exc
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------- assistant
+@router.post("/assistant/{device_id}/utterance")
+async def utterance(device_id: str, file: UploadFile = File(...), follow_up: bool = Form(False),
+                    p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """`follow_up`: heard while the display kept listening after a reply, without the wake word."""
+    device_scope(p, device_id)
+    data = await file.read(MAX_UTTERANCE_BYTES + 1)
+    if len(data) > MAX_UTTERANCE_BYTES:
+        raise HTTPException(413, "Recording too long")
+    if not data:
+        raise HTTPException(400, "Empty recording")
+    return await ctx().assistant.handle_audio(device_id, data, file.filename or "speech.webm", file.content_type or "", follow_up=follow_up)
+
+
+@router.post("/assistant/{device_id}/text")
+async def text_command(device_id: str, body: TextCommand, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    device_scope(p, device_id)
+    return await ctx().assistant.handle_text(device_id, body.text, speak=body.speak)
+
+
+@router.get("/assistant/clips/{clip_id}")
+async def clip(clip_id: str, _: Principal = Depends(require_device_or_admin)) -> Response:
+    c = ctx().speech.clip(clip_id)
+    if not c:
+        raise HTTPException(404, "Clip expired")
+    return Response(c.wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------- same-origin streams
+@router.get("/youtube/info/{video_id}")
+async def youtube_info(video_id: str, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    try:
+        info = await ctx().yt_streams.resolve(video_id)
+    except StreamError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"duration": info.get("duration"), "height": info.get("height"), "title": info.get("title")}
+
+
+@router.get("/youtube/stream/{video_id}")
+async def youtube_stream(video_id: str, t: float = Query(0, ge=0, le=86400), _: Principal = Depends(require_device_or_admin)) -> StreamingResponse:
+    """The video as one fragmented MP4 (see services/streams.py). ?t= starts at an offset."""
+    streams = ctx().yt_streams
+    try:
+        await streams.resolve(video_id)  # fail with a clear status before streaming starts
+    except StreamError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return StreamingResponse(streams.stream(video_id, t), media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+
+PCM_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+
+
+@router.get("/youtube/pcm/{video_id}")
+async def youtube_pcm(video_id: str, t: float = Query(0, ge=0, le=86400), rate: int = Query(48000, ge=8000, le=96000),
+                      _: Principal = Depends(require_device_or_admin)) -> StreamingResponse:
+    """The video's sound as raw 16-bit stereo PCM from ?t= (iOS plays it through Web Audio)."""
+    streams = ctx().yt_streams
+    try:
+        await streams.resolve(video_id)
+    except StreamError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return StreamingResponse(streams.pcm(video_id, t, rate), media_type="application/octet-stream", headers=PCM_HEADERS)
+
+
+@router.get("/radio/stream")
+async def radio_stream(
+    url: str = Query(min_length=8, max_length=2000),
+    rid: str | None = Query(None, pattern=r"^[A-Za-z0-9]{8,40}$"),
+    pcm: int | None = Query(None, ge=8000, le=96000),
+    _: Principal = Depends(require_device_or_admin),
+) -> StreamingResponse:
+    """Relay a station (http-only stations play on HTTPS pages). With ?rid= the same bytes
+    are measured for the display's waves (GET /api/levels/live/{rid}). With ?pcm=<rate> the
+    station comes decoded to raw 16-bit stereo PCM (iOS plays it through Web Audio)."""
+    try:
+        client, resp = await open_radio(url)
+    except StreamError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Station unreachable") from exc
+    ctype = resp.headers.get("content-type", "audio/mpeg").split(";")[0].strip().lower()
+    if ctype.startswith("text/") or ctype in ("application/json", "application/xml"):
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(502, "That URL is not an audio stream")
+    live = ctx().live_levels
+    session = await live.open(rid) if rid else None
+
+    async def body():
+        try:
+            async for chunk in resp.aiter_raw():
+                yield chunk
+                if session:
+                    await live.feed(session, chunk)
+        finally:
+            await resp.aclose()
+            await client.aclose()
+            if session and rid:
+                await live.close(rid, session)
+
+    if pcm:
+        return StreamingResponse(pcm_from(body(), pcm), media_type="application/octet-stream", headers=PCM_HEADERS)
+    return StreamingResponse(body(), media_type=ctype, headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------------- HLS + levels
+@router.get("/youtube/hls/{video_id}/index.m3u8")
+async def youtube_hls(video_id: str, t: float = Query(0, ge=0, le=86400), _: Principal = Depends(require_device_or_admin)) -> Response:
+    """The video as HLS for iPad/iPhone/Safari (see services/streams.py)."""
+    try:
+        text = await ctx().yt_streams.hls_playlist(video_id, t)
+    except StreamError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return Response(text, media_type="application/vnd.apple.mpegurl", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/youtube/hls/{video_id}/lead")
+async def youtube_hls_lead(video_id: str, t: float = Query(0, ge=0, le=86400), _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """Seconds between the start of the sound and of the picture in the HLS remux from ?t= (null: not known yet)."""
+    return {"lead": await ctx().yt_streams.hls_lead(video_id, t)}
+
+
+@router.get("/hls/{session_id}/{name}")
+async def hls_segment(session_id: str, name: str) -> FileResponse:
+    """A segment of a running HLS remux. The session id is an unguessable capability
+    (the player fetches segments without the display's token)."""
+    path = ctx().yt_streams.hls_file(session_id, name)
+    if not path:
+        raise HTTPException(404)
+    return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/levels/youtube/{video_id}")
+async def levels_youtube(video_id: str, start: int = Query(0, ge=0, alias="from"), _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """Real sound levels of a YouTube video's audio, for the display's waves (from frame ?from=)."""
+    c = ctx()
+
+    async def source() -> tuple[list[str], tuple[int, ...], Any]:
+        feed = await open_feed(await c.yt_streams.resolve(video_id), audio_only=True)
+        return feed.args, tuple(feed.fds), feed.stop
+
+    try:
+        return await c.levels.read(f"yt:{video_id}", start, source)
+    except (StreamError, RuntimeError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/levels/local/{track_id}")
+async def levels_local(track_id: str, start: int = Query(0, ge=0, alias="from"), _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    row = await ctx().local.get(track_id)
+    if not row or not Path(row["path"]).is_file():
+        raise HTTPException(404)
+
+    async def source() -> tuple[list[str], tuple[int, ...], Any]:
+        async def nothing() -> None:
+            return None
+        return ["-i", row["path"]], (), nothing
+
+    try:
+        return await ctx().levels.read(f"local:{track_id}", start, source)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/levels/live/{rid}")
+async def levels_live(rid: str, start: int = Query(0, ge=0, alias="from"), _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    data = ctx().live_levels.read(rid, start)
+    if data is None:  # the relay hasn't opened yet (or is gone): nothing to show yet
+        return {"fps": FPS, "bands": BANDS, "start": start, "data": ""}
+    return data
+
+
+@router.get("/local/stream/{track_id}", response_model=None)
+async def local_stream(track_id: str, pcm: int | None = Query(None, ge=8000, le=96000), t: float = Query(0, ge=0, le=86400),
+                       _: Principal = Depends(require_device_or_admin)) -> FileResponse | StreamingResponse:
+    """The file (byte ranges), or with ?pcm=<rate> its sound from ?t= as raw 16-bit stereo PCM."""
+    row = await ctx().local.get(track_id)
+    if not row or not Path(row["path"]).is_file():
+        raise HTTPException(404)
+    if pcm:
+        return StreamingResponse(pcm_from(None, pcm, path=row["path"], start_s=t), media_type="application/octet-stream", headers=PCM_HEADERS)
+    return FileResponse(row["path"])
+
+
+@router.get("/local/art/{track_id}")
+async def local_art(track_id: str, _: Principal = Depends(require_device_or_admin)) -> Response:
+    row = await ctx().local.get(track_id)
+    if not row:
+        raise HTTPException(404)
+    art = await asyncio.to_thread(ctx().local.artwork, row["path"])
+    if not art:
+        raise HTTPException(404)
+    return Response(art[0], media_type=art[1], headers={"Cache-Control": "private, max-age=604800"})
+
+
+# ---------------------------------------------------------------------- artwork proxy
+@router.get("/art")
+async def art(url: str, _: Principal = Depends(require_device_or_admin)) -> Response:
+    """Fetch + cache remote artwork so displays can read pixels (color extraction)
+    without CORS issues and reload instantly. Only public hosts are allowed, checked at
+    every redirect hop. Plain-http artwork (common for radio logos) is fetched here, so
+    displays still load it from their own (HTTPS) origin. Failures are remembered for a
+    day so a dead logo doesn't slow every search down."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise HTTPException(400, "Only http(s) artwork URLs are allowed")
+    cache_dir = ctx().cfg.cache_dir / "art"
+    cache_dir.mkdir(exist_ok=True)
+    key = hashlib.sha256(url.encode()).hexdigest()
+    path = cache_dir / key
+    meta = cache_dir / f"{key}.type"
+    miss = cache_dir / f"{key}.miss"
+    if path.exists() and meta.exists():
+        return Response(path.read_bytes(), media_type=meta.read_text(), headers={"Cache-Control": "public, max-age=2592000, immutable"})
+    if miss.exists() and time.time() - miss.stat().st_mtime < ART_MISS_TTL_S:
+        raise HTTPException(404, "Artwork unavailable")
+    try:
+        content, ctype = await _fetch_art(url)
+    except HTTPException:
+        miss.touch()
+        raise
+    path.write_bytes(content)
+    meta.write_text(ctype)
+    miss.unlink(missing_ok=True)
+    return Response(content, media_type=ctype, headers={"Cache-Control": "public, max-age=2592000, immutable"})
+
+
+async def _fetch_art(url: str) -> tuple[bytes, str]:
+    async with httpx.AsyncClient(timeout=10, follow_redirects=False, headers={"User-Agent": ART_USER_AGENT}) as client:
+        for _ in range(ART_MAX_REDIRECTS + 1):
+            parsed = urlparse(url)
+            if parsed.scheme not in ("https", "http") or not parsed.hostname:
+                raise HTTPException(502, "Artwork unavailable")
+            await _reject_private_host(parsed.hostname)
+            try:
+                resp = await client.get(url)
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, "Artwork unavailable") from exc
+            location = resp.headers.get("location")
+            if resp.is_redirect and location:
+                url = urljoin(url, location)
+                continue
+            break
+        else:
+            raise HTTPException(502, "Artwork unavailable")
+    ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+    if resp.status_code != 200 or not ctype.startswith("image/") or len(resp.content) > MAX_ART_BYTES:
+        raise HTTPException(502, "Artwork unavailable")
+    return resp.content, ctype
+
+
+async def _reject_private_host(host: str) -> None:
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise HTTPException(400, "Unknown host") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise HTTPException(400, "Host not allowed")

@@ -1,0 +1,14 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.1
+aiosqlite==0.20.0
+httpx==0.28.1
+python-multipart==0.0.20
+cryptography==44.0.0
+yt-dlp[default]>=2025.11.12  # [default] adds yt-dlp-ejs (YouTube challenge solver, run by deno)
+mutagen==1.47.0
+icalendar==6.1.0
+recurring-ical-events==3.4.0
+structlog==24.4.0
+nvidia-riva-client>=2.29  # NVIDIA build.nvidia.com speech recognition (Whisper large-v3 over gRPC)

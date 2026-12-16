@@ -1,0 +1,271 @@
+"""Media orchestration: one entry point for play / control requests from the touch
+UI, REST clients and the voice assistant.
+
+Where each provider actually plays:
+  * spotify          -> librespot on the device (via device-agent RPC)
+  * youtube (native) -> mpv + yt-dlp on the device (via device-agent RPC)
+  * youtube (embed)  -> official YouTube IFrame player in the display browser
+  * youtube (direct) -> yt-dlp + ffmpeg stream from the backend, <video> in the display
+  * radio / local    -> HTML audio element in the display browser
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from .catalog import LocalLibrary, RadioSearch, YouTubeSearch
+from .discover import PlayHistory
+from .hub import AgentUnavailable, Hub
+from .settings_store import SettingsStore
+from .spotify_web import SpotifyNotLinked, SpotifyWeb
+
+log = logging.getLogger("lumi.media")
+
+
+class MediaError(RuntimeError):
+    """User-facing playback error (message is safe to display / speak)."""
+
+
+class MediaService:
+    def __init__(
+        self,
+        hub: Hub,
+        store: SettingsStore,
+        spotify: SpotifyWeb,
+        youtube: YouTubeSearch,
+        radio: RadioSearch,
+        local: LocalLibrary,
+        history: PlayHistory | None = None,
+    ) -> None:
+        self.history = history
+        self.hub = hub
+        self.store = store
+        self.spotify = spotify
+        self.youtube = youtube
+        self.radio = radio
+        self.local = local
+
+    # ------------------------------------------------------------------ play
+    async def play(self, device_id: str, provider: str, *, uri: str | None = None, query: str | None = None,
+                   kind: str | None = None, meta: dict[str, Any] | None = None, shuffle: bool | None = None) -> dict[str, Any]:
+        result, played_uri, info = await self._play(device_id, provider, uri, query, kind, dict(meta or {}), shuffle)
+        await self._remember(provider, played_uri, info)
+        return result
+
+    async def _remember(self, provider: str, uri: str | None, info: dict[str, Any]) -> None:
+        """Add to the recently-played history; never breaks playback."""
+        if not self.history or not uri:
+            return
+        try:
+            await self.history.record(provider, uri, info.get("title"), info.get("subtitle") or info.get("channel"),
+                                      info.get("artwork"), info.get("kind"))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not record play history: %s", exc)
+
+    async def _play(self, device_id: str, provider: str, uri: str | None, query: str | None, kind: str | None,
+                    meta: dict[str, Any], shuffle: bool | None) -> tuple[dict[str, Any], str | None, dict[str, Any]]:
+        """Start playback. Returns (result, the item's uri, its metadata for history)."""
+        if provider == "spotify":
+            result = await self._play_spotify(device_id, uri, query, kind, shuffle)
+            info = {**meta, **{k: v for k, v in result.items() if v}}
+            return result, result.get("uri"), info
+        if provider == "youtube":
+            if not uri:
+                if not query:
+                    raise MediaError("What should I search on YouTube?")
+                results = await self.youtube.search(query, limit=5, music=kind == "music")
+                if not results:
+                    raise MediaError(f"No YouTube results for {query}")
+                meta = results[0]
+                uri = meta["id"]
+            return await self._play_youtube(device_id, uri, meta), uri, {**meta, "kind": "video"}
+        if provider == "radio":
+            if not uri:
+                results = await self.radio.search(query or "", limit=5)
+                if not results:
+                    raise MediaError(f"I couldn't find a radio station called {query}")
+                meta, uri = results[0], results[0]["uri"]
+            return await self._play_browser(device_id, "radio", uri, meta), uri, {**meta, "kind": "station"}
+        if provider == "local":
+            if not uri:
+                results = await self.local.search(query or "", limit=50)
+                if not results:
+                    raise MediaError(f"Nothing in the local library matches {query}")
+                meta, uri = results[0], results[0]["id"]
+                queue = results
+            else:
+                row = await self.local.get(uri)
+                if not row:
+                    raise MediaError("That track is no longer in the library")
+                meta = LocalLibrary.to_result(row)
+                queue = [meta]
+            result = await self._play_browser(device_id, "local", f"/api/local/stream/{uri}", {**meta, "queue": queue})
+            return result, uri, meta
+        raise MediaError(f"Unknown provider {provider}")
+
+    async def _play_spotify(self, device_id: str, uri: str | None, query: str | None, kind: str | None, shuffle: bool | None) -> dict[str, Any]:
+        item: dict[str, Any] | None = None
+        uris: list[str] | None = None
+        if not uri:
+            if not query and kind in ("liked", "collection"):
+                uris = await self._safe_spotify(self.spotify.liked_tracks())
+                item = {"title": "Liked Songs"}
+            elif kind == "playlist":
+                item = await self._safe_spotify(self.spotify.find_playlist(query))
+                if item and item.get("uri") is None:
+                    uris = await self._safe_spotify(self.spotify.liked_tracks())
+                elif not item:
+                    item = await self._safe_spotify(self.spotify.best_match(query or "", "playlist"))
+            else:
+                if not query:
+                    raise MediaError("What would you like to hear?")
+                item = await self._safe_spotify(self.spotify.best_match(query, kind))
+            if not item and not uris:
+                raise MediaError(f"I couldn't find {query} on Spotify")
+            uri = item.get("uri") if item else None
+        await self._stop_others(device_id, keep="spotify")
+        body: dict[str, Any] = {"action": "load"}
+        if uris:
+            body["uris"] = uris
+        else:
+            body["uri"] = uri
+        if shuffle is not None:
+            body["shuffle"] = shuffle
+        await self._agent(device_id, "spotify.control", body)
+        return {"provider": "spotify", "uri": uri, "title": (item or {}).get("title"), "subtitle": (item or {}).get("subtitle"),
+                "artwork": (item or {}).get("artwork"), "kind": (item or {}).get("kind")}
+
+    async def _safe_spotify(self, coro: Any) -> Any:
+        try:
+            return await coro
+        except SpotifyNotLinked as exc:
+            raise MediaError(str(exc)) from exc
+
+    async def _play_youtube(self, device_id: str, video_id: str, meta: dict[str, Any]) -> dict[str, Any]:
+        settings = await self.store.get()
+        live = self.hub.live.get(device_id)
+        native_ok = bool(live and live.agent and live.agent_capabilities.get("mpv"))
+        await self._stop_others(device_id, keep="youtube")
+        if settings.media.youtube_mode == "native" and native_ok:
+            await self._agent(device_id, "mpv.play", {"url": f"https://www.youtube.com/watch?v={video_id}", "meta": meta})
+            return {"provider": "youtube", "mode": "native", **_pick(meta)}
+        # "direct": streamed through Lumi; "embed": official player, which the display swaps
+        # for "direct" by itself when YouTube blocks the video on this address.
+        mode = "direct" if settings.media.youtube_mode == "direct" else "embed"
+        sent = await self.hub.to_displays(
+            device_id,
+            {"type": "player", "action": "load", "provider": "youtube", "uri": video_id, "mode": mode, "meta": _pick(meta)},
+            only_playback=True,
+        )
+        if not sent:
+            raise MediaError("No display is connected to play the video")
+        return {"provider": "youtube", "mode": mode, **_pick(meta)}
+
+    async def _play_browser(self, device_id: str, provider: str, url: str, meta: dict[str, Any]) -> dict[str, Any]:
+        await self._stop_others(device_id, keep=provider)
+        sent = await self.hub.to_displays(
+            device_id,
+            {"type": "player", "action": "load", "provider": provider, "uri": url, "meta": meta},
+            only_playback=True,
+        )
+        if not sent:
+            raise MediaError("No display is connected to play audio")
+        return {"provider": provider, **_pick(meta)}
+
+    async def _stop_others(self, device_id: str, keep: str) -> None:
+        live = self.hub.live.get(device_id)
+        if not live:
+            return
+        if keep != "spotify" and live.spotify and live.spotify.get("status") in ("playing", "loading"):
+            try:
+                await self.hub.agent_rpc(device_id, "spotify.control", {"action": "pause"}, timeout=4)
+            except Exception as exc:  # noqa: BLE001
+                log.info("pause spotify failed: %s", exc)
+        if keep != "youtube" and live.mpv:
+            try:
+                await self.hub.agent_rpc(device_id, "mpv.control", {"action": "stop"}, timeout=4)
+            except Exception as exc:  # noqa: BLE001
+                log.info("stop mpv failed: %s", exc)
+        if live.browser_player and live.browser_player.get("provider") != keep:
+            await self.hub.to_displays(device_id, {"type": "player", "action": "stop"}, only_playback=True)
+
+    # ------------------------------------------------------------------ control
+    async def control(self, device_id: str, action: str, value: Any = None) -> dict[str, Any]:
+        live = self.hub.live.get(device_id)
+        active = live.active_provider if live else None
+        if active is None and live:
+            # Fall back to whatever has a track loaded.
+            if live.spotify and live.spotify.get("track"):
+                active = "spotify"
+            elif live.browser_player:
+                active = live.browser_player.get("provider")
+            elif live.mpv:
+                active = "mpv"
+        if active is None:
+            if action == "volume":
+                return await self.set_device_volume(device_id, value)
+            raise MediaError("Nothing is playing right now")
+
+        if active == "spotify":
+            if action == "stop":
+                action = "pause"
+            body: dict[str, Any] = {"action": action}
+            if value is not None:
+                body["value"] = value
+            await self._agent(device_id, "spotify.control", body)
+        elif active == "mpv":
+            await self._agent(device_id, "mpv.control", {"action": action, "value": value})
+        else:
+            sent = await self.hub.to_displays(
+                device_id, {"type": "player", "action": action, "value": value}, only_playback=True
+            )
+            if not sent:
+                raise MediaError("The display that is playing is offline")
+        return {"provider": active, "action": action}
+
+    async def set_device_volume(self, device_id: str, value: Any) -> dict[str, Any]:
+        """Volume with nothing playing: set the device output volume via the agent."""
+        try:
+            await self._agent(device_id, "system.volume", {"value": value})
+        except MediaError:
+            await self.hub.to_displays(device_id, {"type": "player", "action": "volume", "value": value})
+        return {"provider": None, "action": "volume"}
+
+    def current_volume(self, device_id: str) -> int:
+        live = self.hub.live.get(device_id)
+        if live:
+            if live.active_provider == "spotify" and live.spotify:
+                return int(live.spotify.get("volume", 50))
+            if live.active_provider == "mpv" and live.mpv:
+                return int(live.mpv.get("volume", 50))
+            if live.browser_player:
+                return int(live.browser_player.get("volume", 50))
+        return 50
+
+    def now_playing(self, device_id: str) -> dict[str, Any] | None:
+        live = self.hub.live.get(device_id)
+        if not live or not live.active_provider:
+            return None
+        if live.active_provider == "spotify" and live.spotify and live.spotify.get("track"):
+            t = live.spotify["track"]
+            return {"provider": "spotify", "title": t["name"], "artist": ", ".join(t["artists"]), "album": t["album"], "status": live.spotify["status"]}
+        if live.active_provider == "mpv" and live.mpv:
+            return {"provider": "youtube", "title": live.mpv.get("title"), "artist": live.mpv.get("channel"), "status": live.mpv.get("status")}
+        if live.browser_player:
+            b = live.browser_player
+            return {"provider": b.get("provider"), "title": b.get("title"), "artist": b.get("subtitle"), "status": b.get("status")}
+        return None
+
+    async def _agent(self, device_id: str, method: str, params: dict[str, Any]) -> Any:
+        try:
+            return await self.hub.agent_rpc(device_id, method, params)
+        except AgentUnavailable as exc:
+            raise MediaError("The speaker for this display is offline") from exc
+        except Exception as exc:  # noqa: BLE001
+            raise MediaError(str(exc)) from exc
+
+
+def _pick(meta: dict[str, Any]) -> dict[str, Any]:
+    keys = ("id", "title", "subtitle", "channel", "artwork", "duration_s", "artist", "album", "queue", "live")
+    return {k: meta[k] for k in keys if k in meta}

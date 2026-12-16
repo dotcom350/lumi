@@ -1,0 +1,15 @@
+# Optional HTTPS front door (profile "tls"). Browsers only allow microphone access
+# on HTTPS (or localhost), so use this, Dokploy/Traefik, or another TLS proxy.
+#
+# LUMI_DOMAIN can be a public domain (Caddy gets a Let's Encrypt certificate) or a
+# LAN IP / local name like 192.168.1.20 (Caddy issues its own certificate; browsers
+# show a one-time warning unless you install Caddy's root certificate).
+{
+	# Browsers send no SNI when you open https://<IP>; answer with this site's certificate.
+	default_sni {$LUMI_DOMAIN}
+}
+
+{$LUMI_DOMAIN} {
+	encode gzip
+	reverse_proxy frontend:80
+}
