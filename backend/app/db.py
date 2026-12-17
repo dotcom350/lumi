@@ -76,6 +76,22 @@ CREATE TABLE IF NOT EXISTS play_history (
     PRIMARY KEY (provider, uri)
 );
 CREATE INDEX IF NOT EXISTS idx_play_history_recent ON play_history(played_at DESC);
+CREATE TABLE IF NOT EXISTS kiosks (
+    id TEXT PRIMARY KEY,
+    install_id TEXT NOT NULL UNIQUE,
+    token_hash TEXT NOT NULL,
+    name TEXT NOT NULL,
+    info TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT '{}',
+    device_id TEXT REFERENCES devices(id) ON DELETE SET NULL,
+    display_token_hash TEXT,
+    approved INTEGER NOT NULL DEFAULT 0,
+    locked INTEGER NOT NULL DEFAULT 1,
+    brightness INTEGER,
+    rev INTEGER NOT NULL DEFAULT 1,
+    last_seen REAL,
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS playback_resume (
     device_id TEXT PRIMARY KEY,
     command TEXT NOT NULL,

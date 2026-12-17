@@ -17,6 +17,7 @@ from .services.calendar import CalendarService
 from .services.catalog import LocalLibrary, RadioSearch, YouTubeSearch
 from .services.discover import Discover, PlayHistory
 from .services.hub import Hub
+from .services.kiosks import KioskService
 from .services.media import MediaService
 from .services.settings_store import SettingsStore
 from .services.speech import SpeechService
@@ -83,6 +84,7 @@ class Context:
     yt_streams: YouTubeStreams
     levels: LevelTracks
     live_levels: LiveLevels
+    kiosks: KioskService
     started_at: float = time.time()
 
 

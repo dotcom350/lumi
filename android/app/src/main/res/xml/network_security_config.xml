@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lumi servers on a LAN often use plain HTTP or a certificate from Caddy's local CA.
+     HTTPS trust for the server is decided in code (Trust.java): system CAs, then the
+     Lumi CA pinned on first contact. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

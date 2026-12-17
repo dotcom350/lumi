@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="searching">Buscando el servidor Lumi…</string>
+    <string name="searching_detail">Explorando %1$s</string>
+    <string name="not_found">No se encontró ningún servidor Lumi en esta red</string>
+    <string name="not_found_detail">Comprueba que la tablet está en la misma Wi-Fi que el servidor. Se reintenta automáticamente.</string>
+    <string name="connecting">Conectando con %1$s…</string>
+    <string name="waiting_approval">Esperando aprobación</string>
+    <string name="waiting_approval_detail">Abre Admin → Kiosks en el servidor y aprueba «%1$s» (código %2$s).</string>
+    <string name="waiting_device">Aprobada</string>
+    <string name="waiting_device_detail">Elige qué dispositivo muestra «%1$s» en Admin → Kiosks.</string>
+    <string name="offline">Reconectando con el servidor…</string>
+    <string name="released">Modo quiosco liberado</string>
+    <string name="released_detail">Esta tablet ya no está gestionada. Ya puedes desinstalar la app.</string>
+    <string name="cert_changed">El servidor presentó un certificado en el que esta tablet no confía.</string>
+    <string name="retry">Buscar de nuevo</string>
+    <string name="manual">Introducir dirección</string>
+    <string name="wifi">Wi-Fi</string>
+    <string name="android_settings">Ajustes de Android</string>
+    <string name="reload">Recargar</string>
+    <string name="close">Cerrar</string>
+    <string name="reconnect">Reconectar</string>
+    <string name="unlock_title">Desbloquear tablet</string>
+    <string name="unlock_hint">PIN del quiosco o contraseña de admin</string>
+    <string name="unlock">Desbloquear</string>
+    <string name="unlock_wrong">PIN o contraseña incorrectos</string>
+    <string name="unlock_offline">Servidor inaccesible: sin conexión solo funciona el PIN del quiosco</string>
+    <string name="menu_title">Quiosco Lumi</string>
+    <string name="manual_title">Dirección del servidor</string>
+    <string name="manual_invalid">Esa dirección no responde como un servidor Lumi</string>
+    <string name="cancel">Cancelar</string>
+    <string name="updating">Descargando actualización…</string>
+    <string name="mic_needed">Permite el micrófono para que el asistente pueda oírte.</string>
+</resources>

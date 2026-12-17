@@ -32,7 +32,10 @@ services:
     logging: *logging
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      additional_contexts:
+        android: ./android   # kiosk APK, served at /APP
     image: lumi/frontend:${LUMI_VERSION:-latest}
     restart: unless-stopped
     ports:

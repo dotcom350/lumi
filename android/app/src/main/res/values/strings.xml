@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lumi</string>
+    <string name="searching">Looking for the Lumi server…</string>
+    <string name="searching_detail">Scanning %1$s</string>
+    <string name="not_found">No Lumi server found on this network</string>
+    <string name="not_found_detail">Check that the tablet is on the same Wi-Fi as the server. Retrying automatically.</string>
+    <string name="connecting">Connecting to %1$s…</string>
+    <string name="waiting_approval">Waiting for approval</string>
+    <string name="waiting_approval_detail">Open Admin → Kiosks on the server and approve “%1$s” (code %2$s).</string>
+    <string name="waiting_device">Approved</string>
+    <string name="waiting_device_detail">Choose which device “%1$s” shows in Admin → Kiosks.</string>
+    <string name="offline">Reconnecting to the server…</string>
+    <string name="released">Kiosk mode released</string>
+    <string name="released_detail">This tablet is no longer managed. You can uninstall the app now.</string>
+    <string name="cert_changed">The server presented a certificate this tablet does not trust.</string>
+    <string name="retry">Search again</string>
+    <string name="manual">Enter address</string>
+    <string name="wifi">Wi-Fi</string>
+    <string name="android_settings">Android settings</string>
+    <string name="reload">Reload</string>
+    <string name="close">Close</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="unlock_title">Unlock tablet</string>
+    <string name="unlock_hint">Kiosk PIN or admin password</string>
+    <string name="unlock">Unlock</string>
+    <string name="unlock_wrong">Wrong PIN or password</string>
+    <string name="unlock_offline">Server unreachable: only the kiosk PIN works offline</string>
+    <string name="menu_title">Lumi kiosk</string>
+    <string name="manual_title">Server address</string>
+    <string name="manual_hint">https://192.168.1.20</string>
+    <string name="manual_invalid">That address does not answer as a Lumi server</string>
+    <string name="cancel">Cancel</string>
+    <string name="updating">Downloading update…</string>
+    <string name="mic_needed">Allow the microphone so the assistant can hear you.</string>
+</resources>

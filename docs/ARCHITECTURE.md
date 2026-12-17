@@ -48,6 +48,12 @@ Agent (`/ws/agent?token=`) sends `hello` (capabilities), `spotify_state`, `mpv_s
 
 RPC methods are allow-listed on both ends (`spotify.*`, `mpv.*`, `audio.*`, `bluetooth.*`, `system.*`, `voice.listen`, `wakeword.*`).
 
+## Kiosk tablets
+
+The Android app (`android/`, served at `/APP`) is a full-screen web view of the display plus a native worker. Public endpoints: `GET /api/kiosk/hello` (discovery probe) and `POST /api/kiosk/enroll` (returns a kiosk token). With that token it long-polls `POST /api/kiosk/poll` (up to 25 s), reporting its state (lock mode, device owner, battery, app version, which device its display token belongs to) and receiving the desired state (`rev`, `lock`, `brightness`, `device`) plus one-shot `commands` (`reload`, `restart_app`, `update`, `release`). Admin changes bump `rev` and wake the waiting poll.
+
+A kiosk token only allows polling. The display token, the credential for everything else, is issued only to an approved kiosk assigned to a device, and is revoked when it is unassigned, revoked or deleted.
+
 ## Assistant pipeline
 
 1. Wake word (OpenWakeWord, on the device) → chime → music ducked.

@@ -232,3 +232,44 @@ export interface CalendarEvent {
   all_day: boolean;
   location: string | null;
 }
+
+export interface KioskStatus {
+  locked?: boolean;
+  lock_mode?: "locked" | "pinned" | "none";
+  device_owner?: boolean;
+  default_home?: boolean;
+  battery?: number;
+  charging?: boolean;
+  ip?: string;
+  server_url?: string;
+  app_version?: string;
+  app_version_code?: number;
+  model?: string;
+  android?: string;
+  webview?: string;
+  screen_on?: boolean;
+  error?: string;
+  seen_at?: number;
+}
+
+export interface Kiosk {
+  id: string;
+  name: string;
+  approved: boolean;
+  locked: boolean;
+  brightness: number | null;
+  device_id: string | null;
+  device_name: string | null;
+  info: { model?: string; android?: string; app_version?: string; ip?: string };
+  status: KioskStatus;
+  online: boolean;
+  last_seen: number | null;
+  created_at: number;
+}
+
+export interface KioskSettings {
+  auto_approve: boolean;
+  lock_on_enroll: boolean;
+  default_device_id: string | null;
+  unlock_pin_set: boolean;
+}

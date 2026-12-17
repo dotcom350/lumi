@@ -1,0 +1,54 @@
+plugins {
+    id "com.android.application"
+}
+
+// Release signing: keystore/keystore.properties (git-ignored, see README). Without it the
+// build signs with a throwaway key, and tablets cannot update over an install made with another key.
+def signingProps = new Properties()
+def signingFile = rootProject.file("keystore/keystore.properties")
+if (signingFile.exists()) signingFile.withInputStream { signingProps.load(it) }
+
+android {
+    namespace "com.lumi.kiosk"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.lumi.kiosk"
+        minSdk 24
+        targetSdk 34
+        versionCode Integer.parseInt(project.property("lumiVersionCode"))
+        versionName project.property("lumiVersionName")
+    }
+
+    signingConfigs {
+        release {
+            if (signingFile.exists()) {
+                storeFile rootProject.file("keystore/" + signingProps["storeFile"])
+                storePassword signingProps["storePassword"]
+                keyAlias signingProps["keyAlias"]
+                keyPassword signingProps["keyPassword"]
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingFile.exists() ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

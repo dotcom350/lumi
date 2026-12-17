@@ -48,6 +48,7 @@ Browsers only allow microphone access over **HTTPS** (or on `localhost`). Use th
 | `.env` (admin password, `LUMI_SECRET_KEY`, URLs) | this directory, git-ignored | **yes, exactly as is** |
 | Volume `lumi_data` (SQLite: settings, devices, display tokens, encrypted API keys, ChatGPT session, wallpapers, cache) | Docker volume | **yes** |
 | Volume `lumi_caddy-data` (Caddy's local CA and certificates) | Docker volume | recommended: keeps the same root CA, so a display that trusted it keeps trusting it |
+| `android/keystore/` (signing key of the kiosk tablet app, git-ignored) | this directory | **yes if you use tablets**: an APK signed with another key cannot update the installed app |
 | Volume `lumi_models` (Whisper and Piper models) | Docker volume | optional: re-downloaded on first use (~0.6 GB) |
 | `frontend/node_modules`, `__pycache__`, `.venv`, `spotify-engine/target` | build output | no: rebuilt by Docker |
 
@@ -143,7 +144,9 @@ backend/app/routers/api.py, admin.py   HTTP API (display/devices) and admin API
 frontend/src/display/               the display: Assistant.tsx (wake word, recording, conversation),
                                     BrowserPlayer.tsx (audio/video, PCM follower, ducking, video controls),
                                     MusicPlayer.tsx (player screen), pcm/ (Web Audio PCM stream + follower)
-frontend/src/admin/                 admin dashboard (IntegrationsPage.tsx: AI, speech, voice providers)
+frontend/src/admin/                 admin dashboard (IntegrationsPage.tsx: AI, speech, voice providers; KiosksPage.tsx: tablets)
+backend/app/services/kiosks.py      Android kiosk tablets: enrollment, long-poll state (lock, device, brightness), commands
+android/                            the kiosk app (Java, no dependencies); built into the frontend image, served at /APP
 voice-engine/app/main.py            local Faster Whisper (+ "tiny" for English/Spanish detection) and Piper
 ```
 
@@ -178,7 +181,7 @@ docker compose logs voice-engine --since 30m | grep stt
 ## Documentation
 
 - [docs/INSTALL.md](docs/INSTALL.md): installation, Dokploy, HTTPS, Spotify, ElevenLabs, Ollama
-- [docs/DEVICES.md](docs/DEVICES.md): Raspberry Pi / Linux display setup, audio, kiosk mode, the device agent
+- [docs/DEVICES.md](docs/DEVICES.md): Raspberry Pi / Linux display setup, audio, kiosk mode, the device agent, Android kiosk tablets
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): services, data flow, protocols, security model
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): local development and tests
 

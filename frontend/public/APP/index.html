@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>Lumi Kiosk · App para tablet</title>
+<link rel="icon" href="/icon.svg" />
+<style>
+  :root { --fg: #f5f5f7; --muted: rgba(245,245,247,.68); --line: rgba(255,255,255,.12); --accent: #0a84ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", Roboto, sans-serif;
+         color: var(--fg); background: radial-gradient(90% 70% at 25% 15%, #23233a, #0d0d17 55%, #030305); display: grid; place-items: center; padding: 24px; }
+  main { width: 100%; max-width: 640px; }
+  .card { border: 1px solid var(--line); background: rgba(28,28,40,.62); backdrop-filter: blur(30px); -webkit-backdrop-filter: blur(30px);
+          border-radius: 32px; padding: 36px 32px; box-shadow: 0 30px 80px rgba(0,0,0,.45); }
+  header { display: flex; align-items: center; gap: 16px; }
+  header img { width: 64px; height: 64px; border-radius: 16px; }
+  h1 { font-size: 28px; line-height: 1.15; margin: 0; letter-spacing: -.01em; }
+  .sub { color: var(--muted); margin: 4px 0 0; }
+  .download { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 28px 0 8px; height: 56px; border-radius: 999px;
+              background: #fff; color: #000; font-weight: 650; font-size: 17px; text-decoration: none; transition: transform .15s; }
+  .download:active { transform: scale(.98); }
+  .meta { text-align: center; color: var(--muted); font-size: 13px; margin: 0 0 8px; min-height: 1.2em; word-break: break-all; }
+  ol { padding: 0; margin: 28px 0 0; list-style: none; counter-reset: step; }
+  li { counter-increment: step; position: relative; padding: 0 0 20px 44px; }
+  li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 28px; height: 28px; border-radius: 50%;
+               background: rgba(255,255,255,.12); display: grid; place-items: center; font-size: 14px; font-weight: 650; }
+  li b { display: block; }
+  li p { margin: 2px 0 0; color: var(--muted); }
+  code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: rgba(0,0,0,.35); border: 1px solid var(--line);
+         padding: 8px 10px; border-radius: 10px; display: block; margin-top: 8px; overflow-x: auto; white-space: nowrap; color: #fff; }
+  .note { margin-top: 8px; padding: 14px 16px; border-radius: 16px; border: 1px solid rgba(255,159,10,.35); background: rgba(255,159,10,.08); font-size: 14px; color: var(--muted); }
+  a { color: #64d2ff; }
+  [data-lang] { display: none; }
+  html[lang="es"] [data-lang="es"], html[lang="en"] [data-lang="en"] { display: revert; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <header>
+      <img src="/icon.svg" alt="" />
+      <div>
+        <h1><span data-lang="es">Lumi para tablet</span><span data-lang="en">Lumi for tablets</span></h1>
+        <p class="sub">
+          <span data-lang="es">La pantalla de Lumi a pantalla completa, en modo quiosco y controlada desde el panel de administración.</span>
+          <span data-lang="en">The Lumi display full screen, in kiosk mode, managed from the admin panel.</span>
+        </p>
+      </div>
+    </header>
+
+    <a class="download" href="/APP/lumi-kiosk.apk" download="lumi-kiosk.apk">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 19h16"/></svg>
+      <span data-lang="es">Descargar APK</span><span data-lang="en">Download APK</span>
+    </a>
+    <p class="meta" id="meta"></p>
+
+    <ol>
+      <li>
+        <b><span data-lang="es">Instala la app</span><span data-lang="en">Install the app</span></b>
+        <p data-lang="es">Abre esta página en la tablet (Android 7 o superior), descarga el APK y permite instalar apps de origen desconocido cuando Android lo pida.</p>
+        <p data-lang="en">Open this page on the tablet (Android 7 or later), download the APK and allow installing apps from unknown sources when Android asks.</p>
+      </li>
+      <li>
+        <b><span data-lang="es">Recomendado: bloqueo total (propietario del dispositivo)</span><span data-lang="en">Recommended: full lock (device owner)</span></b>
+        <p data-lang="es">Una sola vez, con la tablet conectada por USB y la depuración USB activada. La tablet no debe tener ninguna cuenta añadida (quítalas antes o hazlo tras restablecerla de fábrica).</p>
+        <p data-lang="en">Once, with the tablet on USB and USB debugging on. The tablet must have no accounts added (remove them first, or do it right after a factory reset).</p>
+        <code>adb shell dpm set-device-owner com.lumi.kiosk/.AdminReceiver</code>
+        <p data-lang="es">Sin este paso la app usa la fijación de pantalla de Android: pide confirmación y puede salirse con Atrás + Recientes.</p>
+        <p data-lang="en">Without it the app uses Android screen pinning: it asks for confirmation and can be left with Back + Recents.</p>
+      </li>
+      <li>
+        <b><span data-lang="es">Abre Lumi</span><span data-lang="en">Open Lumi</span></b>
+        <p data-lang="es">La app busca el servidor en la red Wi-Fi, se registra y se bloquea. Después, en <a href="/admin/kiosks">Admin → Kiosks</a>, apruébala y elige qué dispositivo muestra.</p>
+        <p data-lang="en">The app finds the server on the Wi-Fi network, registers and locks itself. Then approve it in <a href="/admin/kiosks">Admin → Kiosks</a> and choose which device it shows.</p>
+      </li>
+      <li>
+        <b><span data-lang="es">Salida de emergencia</span><span data-lang="en">Emergency exit</span></b>
+        <p data-lang="es">Toca 7 veces la esquina superior izquierda e introduce el PIN del quiosco (funciona sin conexión) o la contraseña de administrador.</p>
+        <p data-lang="en">Tap the top-left corner 7 times and enter the kiosk PIN (works offline) or the admin password.</p>
+      </li>
+    </ol>
+
+    <div class="note">
+      <span data-lang="es">Con HTTPS de certificado propio, el navegador avisará al descargar. La app no lo necesita: confía en este servidor al encontrarlo y lo recuerda.</span>
+      <span data-lang="en">With a self-signed HTTPS certificate, the browser warns while downloading. The app does not need it: it trusts this server when it finds it and remembers it.</span>
+    </div>
+  </div>
+</main>
+<script>
+  document.documentElement.lang = (navigator.language || "es").toLowerCase().startsWith("es") ? "es" : "en";
+  fetch("/APP/version.json", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : Promise.reject()))
+    .then((v) => {
+      const es = document.documentElement.lang === "es";
+      document.getElementById("meta").textContent =
+        (es ? "Versión " : "Version ") + v.versionName + " · " + Math.round(v.size / 1024) + " KB · SHA-256 " + v.sha256.slice(0, 16) + "…";
+    })
+    .catch(() => {
+      document.getElementById("meta").textContent = "";
+    });
+</script>
+</body>
+</html>

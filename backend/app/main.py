@@ -17,13 +17,14 @@ from .config import VERSION, get_config
 from .context import Context, JsonFormatter, RingLogHandler, set_ctx
 from .db import Database
 from .models import Settings
-from .routers import admin, api, realtime
+from .routers import admin, api, kiosk, realtime
 from .security import Vault, hash_password, load_or_create_secret
 from .services.assistant import Assistant
 from .services.calendar import CalendarService
 from .services.catalog import LocalLibrary, RadioSearch, YouTubeSearch
 from .services.discover import Discover, PlayHistory
 from .services.hub import Hub
+from .services.kiosks import KioskService
 from .services.media import MediaService
 from .services.settings_store import SettingsStore
 from .services.speech import SpeechService
@@ -83,7 +84,7 @@ async def build_context() -> Context:
         wallpapers=WallpaperService(cfg.cache_dir, cfg.wikimedia_contact or cfg.public_url), spotify=spotify, youtube=youtube,
         radio=radio, local=local, media=media, speech=speech, timers=timers,
         calendar=calendar, assistant=assistant, logs=ring, history=history, discover=discover, yt_streams=YouTubeStreams(),
-        levels=LevelTracks(), live_levels=LiveLevels(),
+        levels=LevelTracks(), live_levels=LiveLevels(), kiosks=KioskService(db),
     )
     holder["ctx"] = context
     return context
@@ -141,6 +142,8 @@ def create_app() -> FastAPI:
     app.include_router(api.router)
     app.include_router(admin.public)
     app.include_router(admin.router)
+    app.include_router(kiosk.router)
+    app.include_router(kiosk.admin_router)
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:

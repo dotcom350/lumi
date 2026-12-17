@@ -11,5 +11,17 @@
 
 {$LUMI_DOMAIN} {
 	encode gzip
-	reverse_proxy frontend:80
+
+	# Public certificate of Caddy's local CA (never the key). The kiosk app pins it on
+	# first contact, so it keeps trusting the server when Caddy renews its certificate.
+	handle /APP/lumi-ca.crt {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		header Content-Type application/x-x509-ca-cert
+		file_server
+	}
+
+	handle {
+		reverse_proxy frontend:80
+	}
 }
