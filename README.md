@@ -124,10 +124,9 @@ Read this section before changing anything. The owner writes informal Spanish an
 
 1. **Never print, log, commit or echo secrets.** That covers `.env` values (`LUMI_SECRET_KEY`, `LUMI_ADMIN_PASSWORD`, `LUMI_DEVICE_TOKEN`), API keys, tokens and the ChatGPT session. Read the admin password from the container (`docker compose exec -T backend printenv LUMI_ADMIN_PASSWORD`) straight into a variable. API keys are saved through Admin → Integrations, or the `PUT /api/admin/integrations/<provider>/key` endpoints, which verify them and store them encrypted. When a user pastes a key in a chat, store it that way and recommend they rotate it.
 2. **Never change `LUMI_SECRET_KEY`** or delete the `lumi_data` volume: every saved key and session would become unreadable.
-3. **Use official APIs only.** Don't use reverse-engineered or unofficial endpoints.
-4. **Don't test on the user's display.** Create a temporary device (Admin → Devices, or `POST /api/admin/devices`), pair it in a headless browser, and delete it afterwards. Stop only processes you started.
-5. **Keep the "no simulated state" convention.** UI state comes from real player events; unsupported features return clear errors.
-6. **Confirm before outward-facing or irreversible actions**: publishing, deleting data, buying credits, changing accounts.
+3. **Don't test on the user's display.** Create a temporary device (Admin → Devices, or `POST /api/admin/devices`), pair it in a headless browser, and delete it afterwards. Stop only processes you started.
+4. **Keep the "no simulated state" convention.** UI state comes from real player events; unsupported features return clear errors.
+5. **Confirm before outward-facing or irreversible actions**: publishing, deleting data, buying credits, changing accounts.
 
 ### Code map
 
