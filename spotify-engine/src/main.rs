@@ -6,6 +6,7 @@
 //!   POST /control/{action}    play | pause | toggle | next | previous | volume | seek |
 //!                             shuffle | repeat | load | activate
 //!   POST /logout              forget cached credentials and stop the session
+//!   GET  /token?scopes=...    mint a Spotify Web API access token from the live session
 //!   GET  /events              WebSocket: state updates, optional `?levels=1` spectrum frames
 //!
 //! Authentication happens through Spotify Connect Zeroconf discovery: the user selects
@@ -103,6 +104,7 @@ struct Shared {
     events: broadcast::Sender<String>,
     levels: broadcast::Sender<Arc<Vec<f32>>>,
     spirc: Mutex<Option<Spirc>>,
+    session: Mutex<Option<Session>>,
     credentials_tx: mpsc::Sender<Credentials>,
 }
 
@@ -154,6 +156,7 @@ async fn main() -> anyhow::Result<()> {
         events,
         levels: levels_tx,
         spirc: Mutex::new(None),
+        session: Mutex::new(None),
         credentials_tx,
     });
 
@@ -172,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/state", get(get_state))
         .route("/control/{action}", post(control))
         .route("/logout", post(logout))
+        .route("/token", get(get_token))
         .route("/events", get(events_ws))
         .with_state(shared.clone());
 
@@ -312,6 +316,7 @@ async fn start_session(
         .await
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     *shared.spirc.lock().await = Some(spirc);
+    *shared.session.lock().await = Some(session.clone());
 
     let user = session.username();
     info!(user = %user, "Spotify session connected");
@@ -338,6 +343,7 @@ async fn start_session(
     Ok(tokio::spawn(async move {
         spirc_task.await;
         pump.abort();
+        task_shared.session.lock().await.take();
         info!("Spotify session ended");
         task_shared
             .update(|s| {
@@ -552,6 +558,7 @@ async fn logout(State(shared): State<AppState>) -> ApiResult {
     if let Some(spirc) = shared.spirc.lock().await.take() {
         let _ = spirc.shutdown();
     }
+    shared.session.lock().await.take();
     let path = std::path::Path::new(&shared.cfg.cache_dir).join("credentials.json");
     if path.exists() {
         std::fs::remove_file(&path)
@@ -566,6 +573,46 @@ async fn logout(State(shared): State<AppState>) -> ApiResult {
         })
         .await;
     Ok(Json(json!({"ok": true})))
+}
+
+/// Web API scopes requested by default: catalog search, the user's playlists,
+/// library and the current queue. Matches what backend/app/services/spotify_web.py uses.
+const DEFAULT_WEB_SCOPES: &str = "user-read-playback-state,user-modify-playback-state,playlist-read-private,user-library-read,user-read-currently-playing";
+
+#[derive(Deserialize)]
+struct TokenQuery {
+    scopes: Option<String>,
+}
+
+/// Mint a Spotify Web API access token from the live librespot session. This reuses
+/// the Zeroconf credential the user already granted to this device (no developer app,
+/// password or cookie). Returns {access_token, expires_in, scopes}.
+async fn get_token(State(shared): State<AppState>, Query(q): Query<TokenQuery>) -> ApiResult {
+    let session = {
+        let guard = shared.session.lock().await;
+        guard.as_ref().cloned().ok_or_else(|| {
+            api_err(
+                StatusCode::CONFLICT,
+                "Spotify is not connected. Open the Spotify app and select this device.",
+            )
+        })?
+    };
+    let scopes = q
+        .scopes
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_WEB_SCOPES.to_string())
+        .replace(' ', ",");
+    let token = session
+        .token_provider()
+        .get_token(&scopes)
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_GATEWAY, format!("token request failed: {e}")))?;
+    Ok(Json(json!({
+        "ok": true,
+        "access_token": token.access_token,
+        "expires_in": token.expires_in.as_secs(),
+        "scopes": token.scopes,
+    })))
 }
 
 #[derive(Deserialize)]

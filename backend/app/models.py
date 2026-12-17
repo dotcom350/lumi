@@ -74,6 +74,10 @@ class VoiceSettings(BaseModel):
     ollama_url: str = ""  # empty = LUMI_OLLAMA_URL
     ollama_model: str = ""  # empty = LUMI_OLLAMA_MODEL
     response_style: Literal["brief", "normal"] = "brief"
+    # Editable personality ("soul") injected into the system prompt. Empty = the bundled
+    # SOUL.md default. The operational rules (tools, language, brevity) are always added
+    # on top of this, so editing it can't break tool calling.
+    system_prompt: str = Field(default="", max_length=4000)
     gemini_voice_en: str = ""  # Gemini prebuilt voice (Charon, Kore, ...); empty = Charon
     gemini_voice_es: str = ""
     gemini_tts_model: str = ""  # empty = gemini-3.8-flash-lite-tts
@@ -81,10 +85,11 @@ class VoiceSettings(BaseModel):
     nvidia_voice_es: str = ""  # empty = Diego
     # Assistant brain and speech recognition. Cloud providers need their API key
     # (Admin > Integrations); without one Lumi uses Ollama / Whisper.
-    llm_provider: Literal["ollama", "meta", "omniroute", "nvidia", "gemini", "chatgpt"] = "ollama"
+    openai_model: str = "gpt-5"
+    llm_provider: Literal["auto", "codex", "openai", "ollama", "meta", "omniroute", "nvidia", "gemini", "chatgpt"] = "ollama"
     meta_model: str = "muse-spark-1.3"
     meta_reasoning: Literal["minimal", "low", "medium", "high"] = "low"
-    stt_provider: Literal["whisper", "meta", "nvidia", "gemini"] = "whisper"
+    stt_provider: Literal["auto", "codex", "openai", "whisper", "meta", "nvidia", "gemini"] = "whisper"
     nvidia_model: str = ""  # build.nvidia.com chat model; empty = the fastest measured
     gemini_model: str = ""  # Gemini chat model; empty = gemini-3.5-flash-lite
     chatgpt_model: str = ""  # model on the signed-in ChatGPT plan; empty = the fastest-looking listed one

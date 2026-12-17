@@ -12,6 +12,7 @@ Where each provider actually plays:
 from __future__ import annotations
 
 import logging
+import random
 from typing import Any
 
 from .catalog import LocalLibrary, RadioSearch, YouTubeSearch
@@ -52,6 +53,43 @@ class MediaService:
         result, played_uri, info = await self._play(device_id, provider, uri, query, kind, dict(meta or {}), shuffle)
         await self._remember(provider, played_uri, info)
         return result
+
+    async def play_items(self, device_id: str, items: list[dict[str, Any]], shuffle: bool = False) -> dict[str, Any]:
+        """Play an ordered list (a playlist). Spotify items play as a native Spotify queue;
+        browser-played items (YouTube / radio / local) play as a queue the display advances.
+        A mixed list plays whichever kind its first item is — the others are left out of this run."""
+        items = [i for i in items if i.get("provider") and i.get("uri")]
+        if not items:
+            raise MediaError("The playlist is empty")
+        if shuffle:
+            items = items[:]
+            random.shuffle(items)
+        first = items[0]
+        if first["provider"] == "spotify":
+            uris = [i["uri"] for i in items if i["provider"] == "spotify"]
+            await self._stop_others(device_id, keep="spotify")
+            body: dict[str, Any] = {"action": "load", "uris": uris}
+            if shuffle:
+                body["shuffle"] = True
+            await self._agent(device_id, "spotify.control", body)
+            await self._remember("spotify", first["uri"], first)
+            return {"provider": "spotify", "count": len(uris), "title": first.get("title")}
+        browser = [i for i in items if i["provider"] in ("youtube", "radio", "local")]
+        if not browser:
+            raise MediaError("This playlist can't be played here")
+        head = browser[0]
+        queue = [{"provider": i["provider"], "uri": i["uri"], "id": i["uri"], "title": i.get("title") or "",
+                  "subtitle": i.get("subtitle") or "", "artwork": i.get("artwork"), "kind": i.get("kind") or ""}
+                 for i in browser]
+        meta = {**head, "id": head["uri"], "queue": queue}
+        if head["provider"] == "youtube":
+            result = await self._play_youtube(device_id, head["uri"], meta)
+        elif head["provider"] == "local":
+            result = await self._play_browser(device_id, "local", f"/api/local/stream/{head['uri']}", meta)
+        else:
+            result = await self._play_browser(device_id, "radio", head["uri"], meta)
+        await self._remember(head["provider"], head["uri"], head)
+        return {"provider": head["provider"], "count": len(browser), "title": head.get("title"), **{k: v for k, v in result.items() if k == "mode"}}
 
     async def _remember(self, provider: str, uri: str | None, info: dict[str, Any]) -> None:
         """Add to the recently-played history; never breaks playback."""

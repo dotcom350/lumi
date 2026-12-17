@@ -15,13 +15,14 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from ..config import Config
-from . import chatgpt, gemini, meta_ai, nvidia, openai_compat, openrouter
+from . import chatgpt, codex, gemini, meta_ai, nvidia, openai_compat, openrouter
 from .calendar import CalendarService
 from .hub import Hub
 from .media import MediaError, MediaService
@@ -31,6 +32,17 @@ from .timers import TimerService
 from .weather import WeatherService
 
 log = logging.getLogger("lumi.assistant")
+
+_SOUL_PATH = Path(__file__).resolve().parent.parent / "SOUL.md"
+
+
+def _default_soul() -> str:
+    """The bundled SOUL.md persona, used when the admin hasn't set a custom one."""
+    try:
+        return _SOUL_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "You are a warm, calm and helpful voice assistant on a smart display at home."
+
 
 MAX_TOOL_ROUNDS = 4
 ROOM_PARAM = {"type": "string", "description": "Room or device name if the user names one, e.g. 'living room'. Omit otherwise."}
@@ -170,6 +182,73 @@ TOOLS: list[dict[str, Any]] = [
             "parameters": {"type": "object", "properties": {"sleep": {"type": "boolean"}}, "required": ["sleep"]},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_favorite",
+            "description": "Add the song, video or station playing right now to the user's favorites (e.g. 'save this', 'add this to favorites', 'me gusta'). Set remove=true to take the current item out of favorites instead.",
+            "parameters": {"type": "object", "properties": {"remove": {"type": "boolean"}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "clear_history",
+            "description": "Remove items from the recently-played history (this also stops them seeding recommendations). scope 'current' forgets just the item playing now ('remove this from history'); scope 'all' clears the whole history ('clear my history').",
+            "parameters": {
+                "type": "object",
+                "properties": {"scope": {"type": "string", "enum": ["current", "all"]}},
+                "required": ["scope"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_playlist",
+            "description": "Create one of the user's own playlists, saved on this display. If 'query' is given, search the provider and fill the playlist with the best matches (e.g. 'make a playlist of 5 relaxing songs on YouTube' -> name a playlist, query='relaxing music', provider='youtube', count=5). Set play=true to start playing it right away.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Name for the playlist"},
+                    "query": {"type": "string", "description": "What to search for, to fill it"},
+                    "provider": {"type": "string", "enum": ["youtube", "spotify", "local", "radio", "default"]},
+                    "count": {"type": "integer", "description": "How many items to add, 1-25"},
+                    "play": {"type": "boolean"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_to_playlist",
+            "description": "Add to one of the user's own playlists (created if it doesn't exist yet). With no 'query', adds the item playing right now ('add this to my playlist X'). With 'query', searches and adds the best match.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "query": {"type": "string"},
+                    "provider": {"type": "string", "enum": ["youtube", "spotify", "local", "radio", "default"]},
+                    "count": {"type": "integer"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "play_my_playlist",
+            "description": "Play one of the user's own playlists (made on this display) by name. For the user's Spotify playlists use play_playlist instead.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "shuffle": {"type": "boolean"}, "room": ROOM_PARAM},
+                "required": ["name"],
+            },
+        },
+    },
 ]
 
 
@@ -182,6 +261,7 @@ class Brain:
     url: str = ""
     key: str = ""
     reasoning: str = "low"
+    store: Any = field(default=None, repr=False)
     headers: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -192,6 +272,8 @@ class Brain:
         """One round; returns the assistant message (role, content, tool_calls)."""
         if self.provider == "meta":
             return await meta_ai.chat(self.key, self.model, messages, tools, self.reasoning)
+        if self.provider in codex.PROVIDERS:
+            return await codex.respond(self.store, self.provider, self.model, messages, tools, self.reasoning)
         if self.provider == "chatgpt":
             return await chatgpt.respond(self.key, self.model, messages, tools, reasoning=self.reasoning, timeout=CLOUD_TIMEOUT_S)
         if self.provider in OPENAI_GATEWAYS:
@@ -212,7 +294,7 @@ class Brain:
 
 
 BRAIN_LABELS = {"meta": "Meta Muse", "omniroute": "OmniRoute", "nvidia": "NVIDIA", "openrouter": "OpenRouter", "gemini": "Gemini",
-                "chatgpt": "ChatGPT"}
+                "chatgpt": "ChatGPT", "auto": "OpenAI auto", "codex": "ChatGPT Codex", "openai": "OpenAI"}
 OPENAI_GATEWAYS = ("omniroute", "nvidia", "openrouter", "gemini")
 # Tried in this order when the chosen one fails; OpenRouter serves NVIDIA's model when NVIDIA refuses the key.
 CLOUD_BRAINS = ("chatgpt", "nvidia", "openrouter", "gemini", "omniroute", "meta")
@@ -222,7 +304,8 @@ BRAIN_ERRORS = (httpx.HTTPError, meta_ai.MetaError, openai_compat.GatewayError, 
 
 class Assistant:
     def __init__(self, cfg: Config, store: SettingsStore, hub: Hub, media: MediaService, speech: SpeechService,
-                 weather: WeatherService, timers: TimerService, calendar: CalendarService) -> None:
+                 weather: WeatherService, timers: TimerService, calendar: CalendarService,
+                 history: Any = None, favorites: Any = None, playlists: Any = None) -> None:
         self.cfg = cfg
         self.store = store
         self.hub = hub
@@ -231,6 +314,9 @@ class Assistant:
         self.weather = weather
         self.timers = timers
         self.calendar = calendar
+        self.history = history
+        self.favorites = favorites
+        self.playlists = playlists
         self._history: dict[str, list[dict[str, Any]]] = {}
         self.gateway_models = openai_compat.ModelCache()
         self._handlers: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
@@ -247,6 +333,11 @@ class Assistant:
             "cancel_timer": self._t_cancel_timer,
             "show_screen": self._t_show_screen,
             "display_sleep": self._t_display_sleep,
+            "save_favorite": self._t_save_favorite,
+            "clear_history": self._t_clear_history,
+            "create_playlist": self._t_create_playlist,
+            "add_to_playlist": self._t_add_to_playlist,
+            "play_my_playlist": self._t_play_my_playlist,
         }
 
     # ------------------------------------------------------------------ pipeline
@@ -257,6 +348,9 @@ class Assistant:
         try:
             stt = await self.speech.transcribe_for(audio, filename, content_type, settings)
         except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, chatgpt.ChatGPTError):
+                await self.hub.set_assistant_state(device_id, "error", message=str(exc))
+                return {"ok": False, "error": str(exc)}
             log.exception("STT failed")
             await self.hub.set_assistant_state(device_id, "error", message="Speech recognition is unavailable")
             return {"ok": False, "error": f"stt: {exc}"}
@@ -284,6 +378,9 @@ class Assistant:
                 reply = await self._converse(device_id, text, language, actions, brain, follow_up)
                 break
             except BRAIN_ERRORS as exc:
+                if brain.provider in codex.PROVIDERS and isinstance(exc, chatgpt.ChatGPTError):
+                    await self.hub.set_assistant_state(device_id, "error", message=str(exc), transcript=text)
+                    return await self._finish(device_id, text, str(exc), language, speak, actions, error=True)
                 log.warning("%s (%s) failed: %s", brain.label, brain.model, exc)
                 if actions or i == len(brains) - 1:  # never repeat actions already taken
                     reply = _t(language, "I can't reach my language model right now.", "No puedo conectar con mi modelo de lenguaje ahora mismo.")
@@ -345,13 +442,15 @@ class Assistant:
         settings = settings or await self.store.get()
         first = await self.brain(settings)
         found = [first]
-        if first.provider != "ollama":
+        if first.provider != "ollama" and first.provider not in codex.PROVIDERS:
             for name in CLOUD_BRAINS:
                 if name != first.provider and (brain := await self._cloud_brain(name, settings.voice)):
                     found.append(brain)
         return found
 
     async def _cloud_brain(self, name: str, v: Any) -> Brain | None:
+        if name in codex.PROVIDERS:
+            return Brain(name, v.openai_model or "gpt-5", store=self.store, reasoning=v.chatgpt_reasoning)
         if name == "chatgpt":
             try:
                 token = await chatgpt.access_token(self.store)
@@ -463,12 +562,18 @@ class Assistant:
         lang = "Spanish" if language == "es" else "English"
         brevity = "one short sentence" if settings.voice.response_style == "brief" else "two or three sentences"
         title = settings.voice.user_title.strip()
+        # The editable "soul" (persona) comes first; the operational backbone below is
+        # always appended, so a custom persona can shape tone but not break tool calling.
+        soul = (settings.voice.system_prompt or "").strip() or _default_soul()
         return (
+            f"Your name is {name}.\n{soul}\n\n"
             f"You are {name}, a voice assistant on a smart display at home, in a spoken back-and-forth conversation. "
             f"Answer in {lang} (the language the user speaks; if their message is clearly in the other of English or Spanish, use that one), "
             f"in {brevity}, plain spoken text with no markdown, lists or emoji. "
             + (f"Address the user as “{title}” (in English use the equivalent, e.g. “sir”). " if title else "")
-            + "Use the tools for any action (music, video, volume, timers, screens, weather, time). "
+            + "Use the tools for any action (music, video, volume, timers, screens, weather, time, "
+            "saving what's playing to favorites, clearing or forgetting the recently-played history, "
+            "and making, filling and playing the user's own playlists). "
             "If a request is missing what you need to act (e.g. “open YouTube” or “play something” without saying what), "
             "ask one short question instead of guessing; the user answers right away without the wake word, "
             "and earlier turns of the conversation give you the context. "
@@ -585,6 +690,106 @@ class Assistant:
             pass
         return {"sleep": sleep}
 
+    async def _current_item(self, device_id: str) -> dict[str, Any] | None:
+        """The item playing now (or the last one played), with its uri — for favorite/history actions.
+        The latest play-history row is recorded on every play, so it carries the uri that
+        `now_playing` (title/artist only) does not."""
+        if not self.history:
+            return None
+        recent = await self.history.recent(None, 1)
+        return recent[0] if recent else None
+
+    async def _t_save_favorite(self, device_id: str, remove: bool = False, language: str = "en") -> dict[str, Any]:
+        if not self.favorites:
+            raise MediaError("Favorites are unavailable")
+        item = await self._current_item(device_id)
+        if not item or not item.get("uri"):
+            raise MediaError(_t(language, "Nothing is playing to save", "No hay nada reproduciéndose para guardar"))
+        title = _speakable_title(item.get("title")) or _t(language, "this", "esto")
+        if remove:
+            await self.favorites.remove(item["provider"], item["uri"])
+            return {"removed": title}
+        await self.favorites.add(item)
+        return {"saved": title}
+
+    async def _t_clear_history(self, device_id: str, scope: str = "all", language: str = "en") -> dict[str, Any]:
+        if not self.history:
+            raise MediaError("History is unavailable")
+        if scope == "current":
+            item = await self._current_item(device_id)
+            if not item or not item.get("uri"):
+                raise MediaError(_t(language, "Nothing is playing to remove", "No hay nada reproduciéndose para quitar"))
+            await self.history.delete(item["provider"], item["uri"])
+            return {"forgot": _speakable_title(item.get("title")) or _t(language, "this", "esto")}
+        await self.history.clear()
+        return {"cleared": "all"}
+
+    async def _search_items(self, provider: str | None, query: str, count: int) -> list[dict[str, Any]]:
+        """Best matches for `query` on one provider, as playlist-ready items."""
+        settings = await self.store.get()
+        prov = provider if provider in ("youtube", "spotify", "local", "radio") else settings.media.default_music_provider
+        count = max(1, min(int(count or 10), 25))
+        if prov == "youtube":
+            return await self.media.youtube.search(query, limit=count, music=True)
+        if prov == "radio":
+            return await self.media.radio.search(query, limit=count)
+        if prov == "local":
+            return await self.media.local.search(query, limit=count)
+        if prov == "spotify":
+            if not await self.media.spotify.available():
+                raise MediaError("Spotify isn't connected")
+            return await self.media.spotify.search(query, "track", count)
+        return []
+
+    async def _t_create_playlist(self, device_id: str, name: str, query: str | None = None, provider: str | None = None,
+                                 count: int = 10, play: bool = False, language: str = "en") -> dict[str, Any]:
+        if not self.playlists:
+            raise MediaError("Playlists are unavailable")
+        pl = await self.playlists.create(name)
+        added = 0
+        if query:
+            items = await self._search_items(provider, query, count)
+            for it in items:
+                if await self.playlists.add_item(pl["id"], it):
+                    added += 1
+        result = {"playlist": pl.get("name"), "id": pl["id"], "added": added}
+        if play and added:
+            await self.media.play_items(await self._target(device_id, None), await self.playlists.items(pl["id"]))
+            result["playing"] = True
+        return result
+
+    async def _t_add_to_playlist(self, device_id: str, name: str, query: str | None = None, provider: str | None = None,
+                                 count: int = 1, language: str = "en") -> dict[str, Any]:
+        if not self.playlists:
+            raise MediaError("Playlists are unavailable")
+        pl = await self.playlists.find_by_name(name) or await self.playlists.create(name)
+        added = 0
+        if query:
+            for it in await self._search_items(provider, query, count):
+                if await self.playlists.add_item(pl["id"], it):
+                    added += 1
+        else:
+            item = await self._current_item(device_id)
+            if not item or not item.get("uri"):
+                raise MediaError(_t(language, "Nothing is playing to add", "No hay nada reproduciéndose para agregar"))
+            if await self.playlists.add_item(pl["id"], item):
+                added += 1
+        return {"playlist": pl.get("name") or name, "added": added}
+
+    async def _t_play_my_playlist(self, device_id: str, name: str, shuffle: bool = False,
+                                  room: str | None = None, language: str = "en") -> dict[str, Any]:
+        if not self.playlists:
+            raise MediaError("Playlists are unavailable")
+        pl = await self.playlists.find_by_name(name)
+        if not pl:
+            raise MediaError(_t(language, f"You don't have a playlist called {name}", f"No tienes una playlist llamada {name}"))
+        items = await self.playlists.items(pl["id"])
+        if not items:
+            raise MediaError(_t(language, "That playlist is empty", "Esa playlist está vacía"))
+        target = await self._target(device_id, room)
+        result = await self.media.play_items(target, items, shuffle)
+        return {"playlist": pl["name"], "playing": result}
+
 
 # ---------------------------------------------------------------------- helpers
 _NOISE = {"", "you", "thank you.", "thanks for watching!", "gracias.", "subtítulos realizados por la comunidad de amara.org"}
@@ -697,6 +902,28 @@ def _quick_reply(done: list[dict[str, Any]], language: str, title: str) -> str |
         phrase = _t(language, f"Timer set for {said}", f"Temporizador de {said} en marcha") if said else ""
     elif name == "show_screen":
         phrase = _t(language, "Done", "Listo")
+    elif name == "save_favorite" and out.get("saved"):
+        phrase = _t(language, f"Saved {out['saved']} to your favorites", f"Guardé {out['saved']} en tus favoritos")
+    elif name == "save_favorite" and out.get("removed"):
+        phrase = _t(language, f"Removed {out['removed']} from your favorites", f"Quité {out['removed']} de tus favoritos")
+    elif name == "clear_history" and out.get("cleared"):
+        phrase = _t(language, "Cleared your recently played", "Borré lo que escuchaste recientemente")
+    elif name == "clear_history" and out.get("forgot"):
+        phrase = _t(language, f"Removed {out['forgot']} from your history", f"Quité {out['forgot']} del historial")
+    elif name == "create_playlist" and out.get("playlist"):
+        n, pl = out.get("added") or 0, out["playlist"]
+        if n:
+            phrase = _t(language, f"Made the playlist {pl} with {n} song{'s' if n != 1 else ''}",
+                        f"Creé la playlist {pl} con {n} canción{'es' if n != 1 else ''}")
+        else:
+            phrase = _t(language, f"Created the empty playlist {pl}", f"Creé la playlist vacía {pl}")
+    elif name == "add_to_playlist" and out.get("playlist"):
+        n, pl = out.get("added") or 0, out["playlist"]
+        phrase = (_t(language, f"Added {n} to {pl}", f"Agregué {n} a {pl}") if n > 1
+                  else _t(language, f"Added it to {pl}", f"Lo agregué a {pl}") if n == 1
+                  else _t(language, f"Nothing to add to {pl}", f"Nada que agregar a {pl}"))
+    elif name == "play_my_playlist" and out.get("playlist"):
+        phrase = _t(language, f"Playing your playlist {out['playlist']}", f"Reproduciendo tu playlist {out['playlist']}")
     if not phrase:
         return None
     addr = _address(title, language)

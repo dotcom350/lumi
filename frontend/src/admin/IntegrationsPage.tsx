@@ -9,7 +9,8 @@ import { adminApi, authedUrl } from "@/lib/api";
 import { Group, Notice, Page, Row, SelectRow, SliderRow, StatusDot, useSettings } from "./common";
 
 interface IntegrationStatus {
-  spotify: { configured: boolean; linked: boolean; redirect_uri: string; account?: { name: string; product: string }; error?: string; engines: Record<string, { status: string; connected: boolean; user?: string; error?: string } | null> };
+  codex: { connected: boolean; pending?: boolean; email?: string; plan?: string; error?: string; has_key?: boolean };
+  spotify: { configured: boolean; linked: boolean; engine: boolean; redirect_uri: string; account?: { name: string; product: string }; error?: string; engines: Record<string, { status: string; connected: boolean; user?: string; error?: string } | null> };
   elevenlabs: { has_key: boolean; provider: string };
   fishaudio: { has_key: boolean; models: string[] };
   omniroute: { has_key: boolean; url: string; model: string; llm: string };
@@ -60,7 +61,18 @@ export function IntegrationsPage() {
               </div>
             </Row>
           ))}
-        <Row label="Web API account" hint={status?.spotify.account ? `${status.spotify.account.name} · ${status.spotify.account.product}` : status?.spotify.configured ? "Not linked" : "LUMI_SPOTIFY_CLIENT_ID not set"}>
+        <Row
+          label="Web API account"
+          hint={
+            status?.spotify.account
+              ? `${status.spotify.account.name} · ${status.spotify.account.product}${status.spotify.engine && !status.spotify.linked ? " · via Connect session" : ""}`
+              : status?.spotify.engine
+                ? "Connected through your Spotify Connect session (no API key)"
+                : status?.spotify.configured
+                  ? "Not linked"
+                  : "Using your Spotify Connect session — sign in a device above, or set LUMI_SPOTIFY_CLIENT_ID"
+          }
+        >
           {status?.spotify.linked ? (
             <Button variant="outline" size="sm" onClick={() => adminApi.del("/api/admin/integrations/spotify").then(refresh)}>
               <Unlink /> Unlink
@@ -80,6 +92,7 @@ export function IntegrationsPage() {
 
       <AssistantGroup status={status} />
 
+      <CodexGroup status={status} onChange={refresh} />
       <ChatGPTGroup status={status} onChange={refresh} />
 
       <NvidiaGroup status={status} onChange={refresh} />
@@ -153,8 +166,77 @@ function SecretInput({ placeholder, onSave }: { placeholder: string; onSave: (v:
   );
 }
 
-const BRAIN_LABEL: Record<string, string> = { chatgpt: "ChatGPT", meta: "Meta Muse", omniroute: "OmniRoute", nvidia: "NVIDIA", openrouter: "OpenRouter", gemini: "Gemini", ollama: "Ollama" };
-const STT_LABEL: Record<string, string> = { nvidia: "NVIDIA Whisper", openrouter: "OpenRouter Whisper", gemini: "Gemini", meta: "Meta Muse Voice", whisper: "Whisper (your server)" };
+const openAIOptions = [
+  { value: "codex", label: "ChatGPT (Codex)" },
+  { value: "openai", label: "OpenAI API" },
+  { value: "auto", label: "Auto (Codex → OpenAI API)" },
+] as const;
+
+function CodexGroup({ status, onChange }: { status: IntegrationStatus | null; onChange: () => void }) {
+  const { settings, update } = useSettings();
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  const c = status?.codex;
+  const path = "/api/admin/integrations/codex";
+  useEffect(() => {
+    if (!url && !c?.pending) return;
+    const id = window.setInterval(async () => {
+      try {
+        const result = await adminApi.get<IntegrationStatus["codex"]>(path);
+        if (!result.pending) {
+          window.clearInterval(id);
+          setUrl("");
+          onChange();
+        }
+      } catch (e) {
+        window.clearInterval(id);
+        setError((e as Error).message);
+      }
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [url, c?.pending, onChange]);
+
+  async function toggle() {
+    setError("");
+    if (c?.connected || c?.pending || url) {
+      try {
+        await adminApi.del(path);
+        setUrl("");
+        onChange();
+      } catch (e) { setError((e as Error).message); }
+      return;
+    }
+    const tab = window.open("about:blank", "_blank");
+    if (tab) tab.opener = null;
+    try {
+      const result = await adminApi.post<{ authorize_url: string }>(path + "/login");
+      setUrl(result.authorize_url);
+      if (tab) tab.location.href = result.authorize_url;
+    } catch (e) {
+      tab?.close();
+      setError((e as Error).message);
+    }
+  }
+
+  return (
+    <Group title="ChatGPT (Codex) / OpenAI API" footer="Elige el proveedor de chat y voz en Assistant. Auto usa la sesión de Codex y, si no hay sesión, la API de pago.">
+      <Row label={c?.connected ? [c.email, c.plan].filter(Boolean).join(" · ") || "ChatGPT" : "Cuenta de ChatGPT"}
+           hint={error || (!url && c?.error) || "Abre el navegador en el servidor de Lumi. El enlace caduca en 5 minutos."}>
+        <Button onClick={toggle}>{c?.connected ? "Cerrar sesión" : url || c?.pending ? "Cancelar" : "Iniciar sesión con ChatGPT"}</Button>
+      </Row>
+      {url && <a href={url} target="_blank" rel="noreferrer">Abrir ChatGPT en otra pestaña</a>}
+      {settings && <Row label="Modelo de chat">
+        <Input value={settings.voice.openai_model} onChange={(e) => update("voice", { openai_model: e.target.value })} />
+      </Row>}
+      <Row label="OpenAI API key">
+        <SecretInput placeholder={c?.has_key ? "Clave guardada" : "Opcional"} onSave={(value) => adminApi.put("/api/admin/integrations/openai/key", { value }).then(onChange)} />
+      </Row>
+    </Group>
+  );
+}
+
+const BRAIN_LABEL: Record<string, string> = { codex: "ChatGPT Codex", auto: "OpenAI auto", openai: "OpenAI", chatgpt: "ChatGPT", meta: "Meta Muse", omniroute: "OmniRoute", nvidia: "NVIDIA", openrouter: "OpenRouter", gemini: "Gemini", ollama: "Ollama" };
+const STT_LABEL: Record<string, string> = { codex: "ChatGPT Codex", auto: "OpenAI auto", openai: "OpenAI", nvidia: "NVIDIA Whisper", openrouter: "OpenRouter Whisper", gemini: "Gemini", meta: "Meta Muse Voice", whisper: "Whisper (your server)" };
 
 function brainLabel(provider: string) {
   return BRAIN_LABEL[provider] ?? "Ollama";
@@ -169,7 +251,7 @@ function AssistantGroup({ status }: { status: IntegrationStatus | null }) {
   if (!settings) return null;
   const v = settings.voice;
   const keyFor: Record<string, boolean | undefined> = { meta: status?.meta.has_key, nvidia: status?.nvidia.has_key, gemini: status?.gemini.has_key, chatgpt: status?.chatgpt.connected };
-  const fallback =
+  const fallback = openAIOptions.some(o => o.value === v.llm_provider) ? undefined :
     v.llm_provider === "omniroute" && !(v.omniroute_url && status?.omniroute.has_key)
       ? "OmniRoute needs its server URL and API key (below). Until then Ollama answers."
       : v.llm_provider === "chatgpt" && status && !status.chatgpt.connected
@@ -177,7 +259,7 @@ function AssistantGroup({ status }: { status: IntegrationStatus | null }) {
       : v.llm_provider !== "ollama" && v.llm_provider !== "omniroute" && status && !keyFor[v.llm_provider]
         ? `${brainLabel(v.llm_provider)} is selected but its API key isn't saved yet (below), so Ollama answers for now.`
         : undefined;
-  const sttFallback = v.stt_provider !== "whisper" && status && !keyFor[v.stt_provider] ? `${STT_LABEL[v.stt_provider]} has no API key yet (below), so Whisper on your server listens for now.` : undefined;
+  const sttFallback = !openAIOptions.some(o => o.value === v.stt_provider) && v.stt_provider !== "whisper" && status && !keyFor[v.stt_provider] ? `${STT_LABEL[v.stt_provider]} has no API key yet (below), so Whisper on your server listens for now.` : undefined;
 
   const test = async () => {
     setTesting(true);
@@ -215,6 +297,7 @@ function AssistantGroup({ status }: { status: IntegrationStatus | null }) {
         hint={fallback}
         value={v.llm_provider}
         options={[
+          ...openAIOptions,
           { value: "chatgpt", label: "ChatGPT (your plan)" },
           { value: "nvidia", label: "NVIDIA (fastest, about 1 s)" },
           { value: "omniroute", label: "OmniRoute (your gateway, Claude first)" },
@@ -234,6 +317,7 @@ function AssistantGroup({ status }: { status: IntegrationStatus | null }) {
         hint={sttFallback ?? "NVIDIA runs Whisper large-v3 in the cloud in about half a second. Whisper on this server takes several seconds."}
         value={v.stt_provider}
         options={[
+          ...openAIOptions,
           { value: "nvidia", label: "NVIDIA Whisper large-v3 (fastest)" },
           { value: "gemini", label: "Google Gemini" },
           { value: "meta", label: "Meta Muse Voice" },

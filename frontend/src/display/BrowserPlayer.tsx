@@ -59,6 +59,18 @@ export function offerResume(cmd: PlayerCommand | null | undefined) {
 /** Videos the official player refused on this address: they go straight to "direct" next time. */
 const embedRefused = new Set<string>();
 
+/** The load command for a queued playlist item, built from its own provider so a queue can
+ * mix YouTube, radio and local and still advance. The queue is carried along in meta. */
+function queueLoad(item: MediaItem, baseMeta: PlayerCommand["meta"]): PlayerCommand {
+  const meta = { ...baseMeta, title: item.title, subtitle: item.subtitle, artwork: item.artwork ?? null, id: item.uri };
+  if (item.provider === "youtube")
+    return { type: "player", action: "load", provider: "youtube", uri: item.uri, mode: embedRefused.has(item.uri) ? "direct" : "embed", meta };
+  if (item.provider === "local")
+    return { type: "player", action: "load", provider: "local", uri: `/api/local/stream/${item.uri}`, meta };
+  // radio (spotify never reaches a browser queue — it is filtered out server-side).
+  return { type: "player", action: "load", provider: "radio", uri: item.uri, meta };
+}
+
 let ytReady: Promise<void> | null = null;
 function loadYouTubeApi(): Promise<void> {
   if (ytReady) return ytReady;
@@ -455,6 +467,11 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
               setFrameShown(true);
             }
             setBuffering(e.data === YT.PlayerState.BUFFERING);
+            // End of a queued video: advance to the next item (the embed fires no media "ended").
+            if (e.data === YT.PlayerState.ENDED && (cur.current?.meta?.queue?.length ?? 0) > 1) {
+              playerBus.emit({ type: "player", action: "next" });
+              return;
+            }
             pushState();
           },
           onError: () => {
@@ -558,6 +575,9 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
         };
         fetchLevels(0);
       }
+      // Remember where we are in a playlist queue, whatever the provider.
+      const qi = (cmd.meta?.queue ?? []).findIndex((q) => q.id === cmd.meta?.id);
+      if (qi >= 0) queueIndex.current = qi;
       if (cmd.provider === "youtube") {
         const mode = cmd.mode === "direct" || embedRefused.has(cmd.uri) ? "direct" : "embed";
         setCurrent({ provider: "youtube", uri: cmd.uri, mode, meta: cmd.meta });
@@ -568,7 +588,6 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
         if (mode === "direct") playDirect(cmd.uri, startMs);
         else playEmbed(cmd.uri, startMs).catch((e) => notify((e as Error).message, "error"));
       } else {
-        queueIndex.current = Math.max(0, (cmd.meta?.queue ?? []).findIndex((q) => q.id === cmd.meta?.id));
         setCurrent({ provider: cmd.provider, uri: cmd.uri, mode: "audio", meta: cmd.meta });
         playAudio(cmd.provider, cmd.uri, startMs);
       }
@@ -623,13 +642,12 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
           case "next":
           case "previous": {
             const queue = c?.meta?.queue ?? [];
-            if (c?.provider !== "local" || queue.length < 2) {
+            if (!c || queue.length < 2) {
               notify("Skipping isn't available for this source");
               return;
             }
             queueIndex.current = (queueIndex.current + (cmd.action === "next" ? 1 : -1) + queue.length) % queue.length;
-            const item = queue[queueIndex.current];
-            load({ type: "player", action: "load", provider: "local", uri: `/api/local/stream/${item.uri}`, meta: { ...c.meta, title: item.title, subtitle: item.subtitle, artwork: item.artwork, id: item.uri } });
+            load(queueLoad(queue[queueIndex.current], c.meta));
             return;
           }
           default:
@@ -723,7 +741,7 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
     };
     on("play", () => playerBus.emit({ type: "player", action: "play" }));
     on("pause", () => playerBus.emit({ type: "player", action: "pause" }));
-    const skip = current.provider === "local" && (current.meta?.queue?.length ?? 0) > 1;
+    const skip = (current.meta?.queue?.length ?? 0) > 1;
     on("nexttrack", skip ? () => playerBus.emit({ type: "player", action: "next" }) : null);
     on("previoustrack", skip ? () => playerBus.emit({ type: "player", action: "previous" }) : null);
     return () => {
@@ -797,7 +815,7 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
     const duration = c.mode === "direct" ? directDuration.current : el && Number.isFinite(el.duration) ? el.duration * 1000 : 0;
     const early = c.provider === "radio" || (duration > 0 && lastPos.current < duration - 4000);
     if (early && want.current) return scheduleRetry();
-    if (c.provider === "local" && (c.meta?.queue?.length ?? 0) > 1) return void handle({ type: "player", action: "next" });
+    if ((c.meta?.queue?.length ?? 0) > 1) return void handle({ type: "player", action: "next" });
     want.current = false;
     pushState();
   };

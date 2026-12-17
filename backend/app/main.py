@@ -25,10 +25,11 @@ from .services.catalog import LocalLibrary, RadioSearch, YouTubeSearch
 from .services.discover import Discover, PlayHistory
 from .services.hub import Hub
 from .services.kiosks import KioskService
+from .services.library import Favorites, Playlists, SearchHistory
 from .services.media import MediaService
 from .services.settings_store import SettingsStore
 from .services.speech import SpeechService
-from .services.spotify_web import SpotifyWeb
+from .services.spotify_web import SCOPES as SPOTIFY_SCOPES, SpotifyWeb
 from .services.levels import LevelTracks, LiveLevels
 from .services.streams import YouTubeStreams
 from .services.timers import TimerService
@@ -61,6 +62,10 @@ async def build_context() -> Context:
     store = SettingsStore(db, vault)
     hub = Hub(db)
     spotify = SpotifyWeb(store, cfg.spotify_client_id, cfg.public_url)
+    spotify.bind_engine(
+        ready=lambda: hub.spotify_device_id() is not None,
+        mint=lambda: hub.spotify_engine_token(SPOTIFY_SCOPES),
+    )
     youtube, radio = YouTubeSearch(), RadioSearch()
     local = LocalLibrary(db, cfg.local_music_dir)
     history = PlayHistory(db)
@@ -78,13 +83,17 @@ async def build_context() -> Context:
         await holder["ctx"].hub.to_displays(timer["device_id"], {"type": "timers", "timers": await holder["ctx"].timers.list(timer["device_id"])})
 
     timers = TimerService(db, on_timer)
-    assistant = Assistant(cfg, store, hub, media, speech, weather, timers, calendar)
+    favorites = Favorites(db)
+    playlists = Playlists(db)
+    assistant = Assistant(cfg, store, hub, media, speech, weather, timers, calendar,
+                          history=history, favorites=favorites, playlists=playlists)
     context = Context(
         cfg=cfg, db=db, vault=vault, store=store, hub=hub, weather=weather,
         wallpapers=WallpaperService(cfg.cache_dir, cfg.wikimedia_contact or cfg.public_url), spotify=spotify, youtube=youtube,
         radio=radio, local=local, media=media, speech=speech, timers=timers,
         calendar=calendar, assistant=assistant, logs=ring, history=history, discover=discover, yt_streams=YouTubeStreams(),
         levels=LevelTracks(), live_levels=LiveLevels(), kiosks=KioskService(db),
+        search_history=SearchHistory(db), favorites=favorites, playlists=playlists,
     )
     holder["ctx"] = context
     return context

@@ -354,6 +354,24 @@ export function VoicePage() {
         </Row>
         <SelectRow label="Response style" value={v.response_style} options={[{ value: "brief", label: "Brief" }, { value: "normal", label: "Conversational" }]} onChange={(x) => update("voice", { response_style: x })} />
       </Group>
+      <Group title="Personality" footer="This is the assistant's “soul” — it shapes tone and character only. The rules for using tools, answering in your language and keeping replies short are always applied on top, so editing this can't break how the assistant works. Leave it empty to use the built-in SOUL.md default.">
+        <Row label="System prompt (soul)" hint="How the assistant talks and behaves." stack>
+          <textarea
+            value={v.system_prompt}
+            maxLength={4000}
+            rows={8}
+            placeholder="Using the built-in SOUL.md personality. Write here to override it…"
+            onChange={(e) => update("voice", { system_prompt: e.target.value })}
+            className="w-full resize-y rounded-xl border bg-background px-3 py-2 text-sm leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label="Assistant system prompt"
+          />
+        </Row>
+        <Row label="Reset to default" hint="Clear your custom text and use the built-in SOUL.md persona.">
+          <Button variant="outline" size="sm" disabled={!v.system_prompt} onClick={() => update("voice", { system_prompt: "" })}>
+            Reset
+          </Button>
+        </Row>
+      </Group>
       <Notice>The assistant's voice (ElevenLabs or Piper) is set under Integrations → Voice.</Notice>
     </Page>
   );

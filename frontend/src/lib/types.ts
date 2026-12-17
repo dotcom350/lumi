@@ -62,12 +62,14 @@ export interface Settings {
     ollama_url: string;
     ollama_model: string;
     response_style: "brief" | "normal";
-    llm_provider: "ollama" | "meta" | "omniroute" | "nvidia" | "gemini" | "chatgpt";
+    system_prompt: string;
+    openai_model: string;
+    llm_provider: "auto" | "codex" | "openai" | "ollama" | "meta" | "omniroute" | "nvidia" | "gemini" | "chatgpt";
     omniroute_url: string;
     omniroute_model: string;
     meta_model: string;
     meta_reasoning: "minimal" | "low" | "medium" | "high";
-    stt_provider: "whisper" | "meta" | "nvidia" | "gemini";
+    stt_provider: "auto" | "codex" | "openai" | "whisper" | "meta" | "nvidia" | "gemini";
     nvidia_model: string;
     gemini_model: string;
     chatgpt_model: string;
@@ -197,6 +199,15 @@ export interface MediaItem {
   live?: boolean;
 }
 
+export interface PlaylistSummary {
+  id: number;
+  name: string;
+  count: number;
+  artwork: (string | null)[];
+  created_at: number;
+  updated_at: number;
+}
+
 export interface Weather {
   temperature: number;
   apparent: number;
@@ -222,6 +233,7 @@ export interface CommonsWallpaper {
   license_url: string;
   source_url: string;
   url: string;
+  blur?: string;
   width: number;
   height: number;
 }

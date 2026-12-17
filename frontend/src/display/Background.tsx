@@ -83,6 +83,16 @@ export function Background({ wallpaper, rotateMinutes, artwork, night, weather, 
     return () => clearInterval(id);
   }, [collection, photos.length, rotateMinutes]);
 
+  // Prefetch the next photo so the rotation cross-fade is instant, not a download.
+  useEffect(() => {
+    if (photos.length < 2) return;
+    const next = photos[(index + 1) % photos.length];
+    if (next?.url) {
+      const img = new Image();
+      img.src = next.url;
+    }
+  }, [photos, index]);
+
   const photo = collection && photos.length ? photos[index % photos.length] : null;
   const customUrl = wallpaper.startsWith("custom:") ? authedUrl(`/api/wallpapers/custom/${wallpaper.slice(7)}`) : null;
   const imageUrl = photo?.url ?? customUrl;
@@ -127,14 +137,21 @@ export function Background({ wallpaper, rotateMinutes, artwork, night, weather, 
     layer = {
       key: imageUrl,
       node: (
-        <motion.img
-          src={imageUrl}
-          alt=""
-          className="absolute inset-0 h-full w-full object-cover"
-          initial={{ scale: 1.06 }}
-          animate={reducedMotion ? undefined : { scale: [1.06, 1.12] }}
-          transition={{ duration: 60, ease: "linear", repeat: Infinity, repeatType: "mirror" }}
-        />
+        <div
+          className="absolute inset-0 h-full w-full bg-cover bg-center"
+          // Inline blurred preview (LQIP): shows instantly so the screen is never black while the full image downloads.
+          style={photo?.blur ? { backgroundImage: `url(${photo.blur})` } : undefined}
+        >
+          <motion.img
+            src={imageUrl}
+            alt=""
+            decoding="async"
+            className="absolute inset-0 h-full w-full object-cover"
+            initial={{ scale: 1.06 }}
+            animate={reducedMotion ? undefined : { scale: [1.06, 1.12] }}
+            transition={{ duration: 60, ease: "linear", repeat: Infinity, repeatType: "mirror" }}
+          />
+        </div>
       ),
     };
   } else if (wallpaper === "gradient:blue") {

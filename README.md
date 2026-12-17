@@ -48,7 +48,6 @@ Browsers only allow microphone access over **HTTPS** (or on `localhost`). Use th
 | `.env` (admin password, `LUMI_SECRET_KEY`, URLs) | this directory, git-ignored | **yes, exactly as is** |
 | Volume `lumi_data` (SQLite: settings, devices, display tokens, encrypted API keys, ChatGPT session, wallpapers, cache) | Docker volume | **yes** |
 | Volume `lumi_caddy-data` (Caddy's local CA and certificates) | Docker volume | recommended: keeps the same root CA, so a display that trusted it keeps trusting it |
-| `android/keystore/` (signing key of the kiosk tablet app, git-ignored) | this directory | **yes if you use tablets**: an APK signed with another key cannot update the installed app |
 | Volume `lumi_models` (Whisper and Piper models) | Docker volume | optional: re-downloaded on first use (~0.6 GB) |
 | `frontend/node_modules`, `__pycache__`, `.venv`, `spotify-engine/target` | build output | no: rebuilt by Docker |
 
@@ -125,10 +124,9 @@ Read this section before changing anything. The owner writes informal Spanish an
 
 1. **Never print, log, commit or echo secrets.** That covers `.env` values (`LUMI_SECRET_KEY`, `LUMI_ADMIN_PASSWORD`, `LUMI_DEVICE_TOKEN`), API keys, tokens and the ChatGPT session. Read the admin password from the container (`docker compose exec -T backend printenv LUMI_ADMIN_PASSWORD`) straight into a variable. API keys are saved through Admin → Integrations, or the `PUT /api/admin/integrations/<provider>/key` endpoints, which verify them and store them encrypted. When a user pastes a key in a chat, store it that way and recommend they rotate it.
 2. **Never change `LUMI_SECRET_KEY`** or delete the `lumi_data` volume: every saved key and session would become unreadable.
-3. **Use official APIs only.** Don't use reverse-engineered or unofficial endpoints.
-4. **Don't test on the user's display.** Create a temporary device (Admin → Devices, or `POST /api/admin/devices`), pair it in a headless browser, and delete it afterwards. Stop only processes you started.
-5. **Keep the "no simulated state" convention.** UI state comes from real player events; unsupported features return clear errors.
-6. **Confirm before outward-facing or irreversible actions**: publishing, deleting data, buying credits, changing accounts.
+3. **Don't test on the user's display.** Create a temporary device (Admin → Devices, or `POST /api/admin/devices`), pair it in a headless browser, and delete it afterwards. Stop only processes you started.
+4. **Keep the "no simulated state" convention.** UI state comes from real player events; unsupported features return clear errors.
+5. **Confirm before outward-facing or irreversible actions**: publishing, deleting data, buying credits, changing accounts.
 
 ### Code map
 
@@ -144,9 +142,7 @@ backend/app/routers/api.py, admin.py   HTTP API (display/devices) and admin API
 frontend/src/display/               the display: Assistant.tsx (wake word, recording, conversation),
                                     BrowserPlayer.tsx (audio/video, PCM follower, ducking, video controls),
                                     MusicPlayer.tsx (player screen), pcm/ (Web Audio PCM stream + follower)
-frontend/src/admin/                 admin dashboard (IntegrationsPage.tsx: AI, speech, voice providers; KiosksPage.tsx: tablets)
-backend/app/services/kiosks.py      Android kiosk tablets: enrollment, long-poll state (lock, device, brightness), commands
-android/                            the kiosk app (Java, no dependencies); built into the frontend image, served at /APP
+frontend/src/admin/                 admin dashboard (IntegrationsPage.tsx: AI, speech, voice providers)
 voice-engine/app/main.py            local Faster Whisper (+ "tiny" for English/Spanish detection) and Piper
 ```
 
@@ -181,7 +177,7 @@ docker compose logs voice-engine --since 30m | grep stt
 ## Documentation
 
 - [docs/INSTALL.md](docs/INSTALL.md): installation, Dokploy, HTTPS, Spotify, ElevenLabs, Ollama
-- [docs/DEVICES.md](docs/DEVICES.md): Raspberry Pi / Linux display setup, audio, kiosk mode, the device agent, Android kiosk tablets
+- [docs/DEVICES.md](docs/DEVICES.md): Raspberry Pi / Linux display setup, audio, kiosk mode, the device agent
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): services, data flow, protocols, security model
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): local development and tests
 

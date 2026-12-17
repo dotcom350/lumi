@@ -8,6 +8,9 @@ export interface NowPlaying {
   provider: "spotify" | "youtube" | "radio" | "local";
   engine: "spotify" | "mpv" | "browser";
   status: "loading" | "playing" | "paused" | "idle" | "ended" | "error";
+  /** The item's uri, when the active engine reports one (Spotify, browser; mpv does not). */
+  uri?: string;
+  kind?: string;
   title: string;
   subtitle: string;
   album?: string;
@@ -34,6 +37,8 @@ export function nowPlaying(media: MediaSnapshot | null): NowPlaying | null {
       provider: "spotify",
       engine: "spotify",
       status: sp.status === "playing" || sp.status === "loading" || sp.status === "paused" ? sp.status : "idle",
+      uri: sp.track.uri,
+      kind: sp.track.kind,
       title: sp.track.name,
       subtitle: sp.track.artists.join(", "),
       album: sp.track.album,
@@ -71,6 +76,8 @@ export function nowPlaying(media: MediaSnapshot | null): NowPlaying | null {
       provider: b.provider,
       engine: "browser",
       status: b.status === "ended" ? "idle" : b.status,
+      uri: b.uri,
+      kind: b.provider === "radio" ? "station" : b.provider === "youtube" ? "video" : "track",
       title: b.title ?? "",
       subtitle: b.subtitle ?? "",
       artwork: b.artwork ?? null,

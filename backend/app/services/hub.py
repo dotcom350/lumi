@@ -328,6 +328,20 @@ class Hub:
         finally:
             live.pending.pop(call_id, None)
 
+    def spotify_device_id(self) -> str | None:
+        """A device whose Spotify Connect session is live, for Web API token minting."""
+        for dev_id, live in self.live.items():
+            if live.agent is not None and live.spotify and live.spotify.get("connected"):
+                return dev_id
+        return None
+
+    async def spotify_engine_token(self, scopes: str | None = None) -> dict[str, Any] | None:
+        """Mint a Spotify Web API token from a device's live librespot session."""
+        device_id = self.spotify_device_id()
+        if not device_id:
+            return None
+        return await self.agent_rpc(device_id, "spotify.token", {"scopes": scopes}, timeout=10)
+
     def resolve_rpc(self, device_id: str, message: dict[str, Any]) -> None:
         live = self.live.get(device_id)
         if not live:

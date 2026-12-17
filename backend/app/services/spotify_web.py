@@ -1,9 +1,18 @@
 """Spotify Web API adapter (catalog search, playlists, queue).
 
 librespot handles playback and Spotify Connect, but it does not provide catalog
-search, the user's playlists or the queue. Those come from the official Web API,
-using an OAuth Authorization Code + PKCE flow with the user's own Spotify developer
-app (client id only, no client secret). Only the refresh token is stored, encrypted.
+search, the user's playlists or the queue. Those come from the Spotify Web API.
+
+Two ways to get a token:
+  * **Spotify Connect session (default, no developer app).** The device already holds
+    a credential the user granted it by picking it in the Spotify app (Zeroconf). The
+    spotify-engine mints a Web API token from that live librespot session, so search,
+    playlists and the queue work with no API key, password or cookie. This reuses an
+    internal Spotify token path, so it may break if Spotify changes it; the account
+    linked below (if any) is the stable fallback.
+  * **Your own Spotify developer app (optional fallback).** OAuth Authorization Code +
+    PKCE with a client id only (no client secret). Only the refresh token is stored,
+    encrypted. Used when the Connect session can't mint a token.
 
 Limitations, stated plainly:
   * Spotify requires redirect URIs to be HTTPS, or a loopback address such as
@@ -16,9 +25,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import secrets
 import time
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlencode
 
 import httpx
@@ -30,6 +40,8 @@ TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
 SCOPES = "user-read-playback-state user-modify-playback-state playlist-read-private user-library-read user-read-currently-playing"
 SECRET_KEY = "spotify_refresh_token"
+
+log = logging.getLogger("spotify_web")
 
 
 class SpotifyNotLinked(RuntimeError):
@@ -43,13 +55,36 @@ class SpotifyWeb:
         self.redirect_uri = public_url.rstrip("/") + "/api/integrations/spotify/callback"
         self._verifiers: dict[str, tuple[str, float]] = {}
         self._access: tuple[str, float] | None = None
+        # Filled in by the app wiring so a live Spotify Connect session can mint tokens.
+        self._engine_ready: Callable[[], bool] | None = None
+        self._engine_mint: Callable[[], Awaitable[dict[str, Any] | None]] | None = None
+
+    def bind_engine(
+        self,
+        ready: Callable[[], bool],
+        mint: Callable[[], Awaitable[dict[str, Any] | None]],
+    ) -> None:
+        """Wire the spotify-engine token path (a device's live librespot session)."""
+        self._engine_ready = ready
+        self._engine_mint = mint
+
+    def engine_available(self) -> bool:
+        return bool(self._engine_ready and self._engine_ready())
 
     @property
     def configured(self) -> bool:
+        """The optional official developer-app flow is configured."""
         return bool(self.client_id)
 
     async def linked(self) -> bool:
+        """An account is linked through the official developer-app OAuth flow."""
         return await self.store.has_secret(SECRET_KEY)
+
+    async def available(self) -> bool:
+        """The Web API is usable by any path: Connect session or linked account."""
+        if self.engine_available():
+            return True
+        return self.configured and await self.linked()
 
     # ------------------------------------------------------------------ OAuth
     def authorize_url(self) -> str:
@@ -101,9 +136,24 @@ class SpotifyWeb:
     async def _token(self) -> str:
         if self._access and self._access[1] > time.time():
             return self._access[0]
+        # Preferred: mint a token from the live Spotify Connect session on a device.
+        if self._engine_mint is not None and self.engine_available():
+            try:
+                data = await self._engine_mint()
+            except Exception as exc:  # noqa: BLE001
+                log.info("spotify engine token failed: %s", exc)
+                data = None
+            if data and data.get("access_token"):
+                ttl = int(data.get("expires_in") or 3600)
+                self._access = (data["access_token"], time.time() + ttl - 60)
+                return self._access[0]
+        # Fallback: the optional official developer-app refresh flow.
         refresh = await self.store.get_secret(SECRET_KEY)
         if not refresh or not self.configured:
-            raise SpotifyNotLinked("Spotify account is not linked in the admin dashboard")
+            raise SpotifyNotLinked(
+                "Spotify isn't connected. Open the Spotify app and pick this device, "
+                "or link an account in the admin dashboard."
+            )
         async with httpx.AsyncClient(timeout=15) as c:
             resp = await c.post(
                 TOKEN_URL,

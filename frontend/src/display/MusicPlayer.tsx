@@ -1,4 +1,4 @@
-import { Home, ListMusic, Maximize2, Music2, Radio, Search, Tv } from "lucide-react";
+import { Heart, Home, ListMusic, ListPlus, Maximize2, Music2, Radio, Search, Tv } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
@@ -6,11 +6,12 @@ import { Glass, IconButton } from "@/components/glass/Glass";
 import { api, artUrl } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { useDisplay } from "@/lib/store";
-import type { Lang, MediaItem } from "@/lib/types";
+import type { Lang, MediaItem, PlaylistSummary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { ModeButtons, Progress, Transport, VolumeControl } from "./Controls";
 import type { NowPlaying } from "./media";
+import { AddToPlaylistSheet } from "./Search";
 import { Waves } from "./Waves";
 
 const PROVIDER = {
@@ -159,6 +160,8 @@ export function MusicPlayer({ np, lang }: { np: NowPlaying; lang: Lang }) {
           <Transport np={np} size="xl" />
           <div className="flex items-center gap-1">
             <ModeButtons np={np} />
+            <FavoriteButton np={np} lang={lang} />
+            <PlaylistButton np={np} lang={lang} />
             <VolumeControl np={np} className="mx-1 flex-1" />
             {videoCard && (
               <IconButton label={t(lang, "fullscreen")} size="sm" onClick={() => set({ videoFull: true })}>
@@ -177,6 +180,109 @@ export function MusicPlayer({ np, lang }: { np: NowPlaying; lang: Lang }) {
 
       <AnimatePresence>{queueOpen && <QueueSheet lang={lang} onClose={() => setQueueOpen(false)} />}</AnimatePresence>
     </motion.main>
+  );
+}
+
+/** Heart for the item playing now. It shows whenever something is loaded, and sends the
+ * item it sees (uri) so the server favorites exactly that; when the engine reports no uri
+ * (device/mpv playback) the server falls back to the most recent play. */
+function FavoriteButton({ np, lang }: { np: NowPlaying; lang: Lang }) {
+  const deviceId = useDisplay((s) => s.device?.id);
+  const notify = useDisplay((s) => s.notify);
+  const [faved, setFaved] = useState(false);
+
+  useEffect(() => {
+    if (!deviceId) return;
+    let cancelled = false;
+    const qs = np.uri ? `?provider=${encodeURIComponent(np.provider)}&uri=${encodeURIComponent(np.uri)}` : "";
+    api
+      .get<{ faved: boolean }>(`/api/media/${deviceId}/favorite${qs}`)
+      .then((d) => !cancelled && setFaved(!!d.faved))
+      .catch(() => !cancelled && setFaved(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [deviceId, np.provider, np.uri, np.title]);
+
+  // Something is on screen to favorite as soon as it has a title (don't gate on the fetch).
+  const show = !!np.title && np.status !== "idle" && np.status !== "ended";
+  if (!show) return null;
+
+  const toggle = async () => {
+    if (!deviceId) return;
+    const next = !faved;
+    setFaved(next);
+    try {
+      await api.post(`/api/media/${deviceId}/favorite`, {
+        on: next,
+        provider: np.uri ? np.provider : undefined,
+        uri: np.uri,
+        kind: np.kind,
+        title: np.title,
+        subtitle: np.subtitle,
+        artwork: np.artwork ?? undefined,
+      });
+      notify(next ? t(lang, "addedToFavorites") : t(lang, "removedFromFavorites"));
+    } catch (e) {
+      setFaved(!next);
+      notify((e as Error).message, "error");
+    }
+  };
+
+  return (
+    <IconButton label={faved ? t(lang, "removeFavorite") : t(lang, "addFavorite")} size="sm" active={faved} onClick={toggle}>
+      <Heart className={cn("h-5 w-5", faved && "fill-[#ff5a7a] text-[#ff5a7a]")} />
+    </IconButton>
+  );
+}
+
+/** Add the item playing now to one of the user's playlists. */
+function PlaylistButton({ np, lang }: { np: NowPlaying; lang: Lang }) {
+  const notify = useDisplay((s) => s.notify);
+  const [open, setOpen] = useState(false);
+  const [playlists, setPlaylists] = useState<PlaylistSummary[]>([]);
+
+  if (!np.uri || !np.title || np.status === "idle" || np.status === "ended") return null;
+  const item: MediaItem = { provider: np.provider, kind: np.kind ?? "", uri: np.uri, title: np.title, subtitle: np.subtitle, artwork: np.artwork };
+
+  const openSheet = async () => {
+    try {
+      setPlaylists(await api.get<PlaylistSummary[]>("/api/playlists"));
+    } catch {
+      /* show the sheet anyway, with a "new playlist" option */
+    }
+    setOpen(true);
+  };
+  const add = async (id: number) => {
+    try {
+      await api.post(`/api/playlists/${id}/items`, { provider: item.provider, uri: item.uri, kind: item.kind, title: item.title, subtitle: item.subtitle, artwork: item.artwork });
+      notify(t(lang, "addedToPlaylist"));
+    } catch (e) {
+      notify((e as Error).message, "error");
+    }
+    setOpen(false);
+  };
+  const create = async (name: string) => {
+    try {
+      const pl = await api.post<PlaylistSummary>("/api/playlists", { name });
+      await add(pl.id);
+    } catch (e) {
+      notify((e as Error).message, "error");
+      setOpen(false);
+    }
+  };
+
+  return (
+    <>
+      <IconButton label={t(lang, "addToPlaylist")} size="sm" onClick={openSheet}>
+        <ListPlus className="h-5 w-5" />
+      </IconButton>
+      <AnimatePresence>
+        {open && (
+          <AddToPlaylistSheet item={item} playlists={playlists} lang={lang} onClose={() => setOpen(false)} onPick={add} onCreate={create} />
+        )}
+      </AnimatePresence>
+    </>
   );
 }
 

@@ -48,6 +48,7 @@ class Agent:
             "spotify.control": self._spotify_control,
             "spotify.logout": lambda p: self.spotify.logout(),
             "spotify.state": self._spotify_state,
+            "spotify.token": lambda p: self.spotify.token(p.get("scopes")),
             "mpv.play": self._mpv_play,
             "mpv.control": self._mpv_control,
             "audio.devices": lambda p: asyncio.to_thread(system.audio_devices),

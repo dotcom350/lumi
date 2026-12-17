@@ -109,10 +109,10 @@ async def commons(collection: str, _: Principal = Depends(require_device_or_admi
 @router.get("/wallpapers/files/{filename}")
 async def commons_file(filename: str) -> FileResponse:
     # Public: freely licensed Commons images, no user data.
-    path = ctx().wallpapers.file_path(filename)
+    path = await ctx().wallpapers.file_path(filename)
     if not path:
         raise HTTPException(404)
-    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=604800, immutable"})
+    return FileResponse(path, media_type="image/webp" if path.suffix == ".webp" else "image/jpeg", headers={"Cache-Control": "public, max-age=604800, immutable"})
 
 
 @router.get("/wallpapers/custom/{wid}")
@@ -123,7 +123,10 @@ async def custom_wallpaper(wid: str, _: Principal = Depends(require_device_or_ad
     path = ctx().cfg.wallpaper_dir / row["filename"]
     if not path.exists():
         raise HTTPException(404)
-    return FileResponse(path, media_type=row["content_type"], headers={"Cache-Control": "private, max-age=86400"})
+    if not path.name.endswith(".display.webp"):
+        path = await ctx().wallpapers.optimized(path, path.with_suffix(".display.webp"))
+    mime = "image/webp" if path.suffix == ".webp" else row["content_type"]
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=86400"})
 
 
 # ---------------------------------------------------------------------- search
@@ -142,7 +145,7 @@ async def discover(
     near = (general.weather_latitude, general.weather_longitude) if general.weather_latitude is not None and general.weather_longitude is not None else None
     wanted = [p for p in DISCOVER_PROVIDERS if p in {x.strip() for x in providers.split(",")}]
     tasks: dict[str, Any] = {}
-    if "spotify" in wanted and c.spotify.configured and await c.spotify.linked():
+    if "spotify" in wanted and await c.spotify.available():
         tasks["spotify"] = c.discover.recommend("spotify", language)
     if "youtube" in wanted:
         tasks["youtube"] = c.discover.recommend("youtube", language)
@@ -174,6 +177,27 @@ async def history_recent(
     return await ctx().history.recent(None, limit)
 
 
+@router.delete("/history/recent")
+async def clear_recent(
+    provider: str | None = Query(None),
+    _: Principal = Depends(require_device_or_admin),
+) -> dict[str, bool]:
+    """Forget the whole play history (resets recommendations), or one provider's."""
+    await ctx().history.clear(provider)
+    return {"ok": True}
+
+
+@router.delete("/history/recent/item")
+async def delete_recent(
+    provider: str = Query(min_length=1),
+    uri: str = Query(min_length=1),
+    _: Principal = Depends(require_device_or_admin),
+) -> dict[str, bool]:
+    """Forget a single played item."""
+    await ctx().history.delete(provider, uri)
+    return {"ok": True}
+
+
 @router.get("/search")
 async def search(
     q: str = Query(min_length=1, max_length=200),
@@ -181,9 +205,10 @@ async def search(
     _: Principal = Depends(require_device_or_admin),
 ) -> dict[str, Any]:
     c = ctx()
+    await c.search_history.record(q)
     wanted = {p.strip() for p in providers.split(",")}
     tasks: dict[str, Any] = {}
-    if "spotify" in wanted and c.spotify.configured and await c.spotify.linked():
+    if "spotify" in wanted and await c.spotify.available():
         tasks["spotify"] = c.spotify.search(q)
     if "youtube" in wanted:
         tasks["youtube"] = c.youtube.search(q)
@@ -234,7 +259,7 @@ async def queue(device_id: str, p: Principal = Depends(require_device_or_admin))
     live = c.hub.live.get(device_id)
     active = live.active_provider if live else None
     if active == "spotify":
-        if not (c.spotify.configured and await c.spotify.linked()):
+        if not await c.spotify.available():
             return {"provider": "spotify", "supported": False, "reason": "Link a Spotify account in the admin dashboard to see the queue", "items": []}
         try:
             return {"provider": "spotify", "supported": True, "items": await c.spotify.queue()}
@@ -247,11 +272,212 @@ async def queue(device_id: str, p: Principal = Depends(require_device_or_admin))
     return {"provider": None, "supported": False, "items": []}
 
 
+class FavoriteToggle(BaseModel):
+    on: bool = True
+    # The item the display sees playing. When absent (e.g. device/mpv playback has no
+    # uri in its state), the server falls back to the most recent play-history row.
+    provider: str | None = None
+    uri: str | None = None
+    kind: str = ""
+    title: str = ""
+    subtitle: str = ""
+    artwork: str | None = None
+
+
+async def _current_played(device_id: str) -> dict[str, Any] | None:
+    """The item playing now (or last played) with its uri — the latest play-history row."""
+    recent = await ctx().history.recent(None, 1)
+    return recent[0] if recent and recent[0].get("uri") else None
+
+
+@router.get("/media/{device_id}/favorite")
+async def favorite_current_state(
+    device_id: str,
+    provider: str | None = Query(None),
+    uri: str | None = Query(None),
+    p: Principal = Depends(require_device_or_admin),
+) -> dict[str, Any]:
+    device_scope(p, device_id)
+    if not (provider and uri):
+        item = await _current_played(device_id)
+        if not item:
+            return {"faved": False, "available": False}
+        provider, uri = item["provider"], item["uri"]
+    keys = set(await ctx().favorites.uris())
+    return {"faved": f"{provider}:{uri}" in keys, "available": True}
+
+
+@router.post("/media/{device_id}/favorite")
+async def favorite_current_toggle(device_id: str, body: FavoriteToggle, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    device_scope(p, device_id)
+    if body.provider and body.uri:
+        item = {"provider": body.provider, "uri": body.uri, "kind": body.kind,
+                "title": body.title, "subtitle": body.subtitle, "artwork": body.artwork}
+    else:
+        item = await _current_played(device_id)
+        if not item:
+            raise HTTPException(409, "Nothing is playing to save")
+    c = ctx()
+    if body.on:
+        await c.favorites.add(item)
+    else:
+        await c.favorites.remove(item["provider"], item["uri"])
+    return {"ok": True, "faved": body.on, "title": item.get("title")}
+
+
 @router.get("/spotify/playlists")
 async def spotify_playlists(_: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
     try:
         return await ctx().spotify.playlists()
     except SpotifyNotLinked as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+# ---------------------------------------------------------------------- search history
+@router.get("/search/history")
+async def search_history(
+    limit: int = Query(20, ge=1, le=50),
+    _: Principal = Depends(require_device_or_admin),
+) -> list[dict[str, Any]]:
+    return await ctx().search_history.list(limit)
+
+
+@router.delete("/search/history")
+async def clear_search_history(_: Principal = Depends(require_device_or_admin)) -> dict[str, bool]:
+    await ctx().search_history.clear()
+    return {"ok": True}
+
+
+@router.delete("/search/history/{entry_id}")
+async def delete_search_history(entry_id: int, _: Principal = Depends(require_device_or_admin)) -> dict[str, bool]:
+    await ctx().search_history.delete(entry_id)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------- favorites
+class FavoriteBody(BaseModel):
+    provider: str
+    uri: str
+    kind: str = ""
+    title: str = ""
+    subtitle: str = ""
+    artwork: str | None = None
+
+
+@router.get("/favorites")
+async def list_favorites(
+    limit: int = Query(100, ge=1, le=500),
+    _: Principal = Depends(require_device_or_admin),
+) -> dict[str, Any]:
+    c = ctx()
+    return {"items": await c.favorites.list(limit), "keys": await c.favorites.uris()}
+
+
+@router.post("/favorites")
+async def add_favorite(body: FavoriteBody, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    try:
+        return await ctx().favorites.add(body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.delete("/favorites")
+async def remove_favorite(
+    provider: str = Query(min_length=1),
+    uri: str = Query(min_length=1),
+    _: Principal = Depends(require_device_or_admin),
+) -> dict[str, bool]:
+    await ctx().favorites.remove(provider, uri)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------- playlists
+class PlaylistBody(BaseModel):
+    name: str
+
+
+class PlaylistItemBody(BaseModel):
+    provider: str
+    uri: str
+    kind: str = ""
+    title: str = ""
+    subtitle: str = ""
+    artwork: str | None = None
+
+
+@router.get("/playlists")
+async def list_playlists(_: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    return await ctx().playlists.list()
+
+
+@router.post("/playlists")
+async def create_playlist(body: PlaylistBody, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    try:
+        return await ctx().playlists.create(body.name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/playlists/{playlist_id}")
+async def get_playlist(playlist_id: int, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    pl = await ctx().playlists.get(playlist_id)
+    if not pl:
+        raise HTTPException(404, "No such playlist")
+    return pl
+
+
+@router.patch("/playlists/{playlist_id}")
+async def rename_playlist(playlist_id: int, body: PlaylistBody, _: Principal = Depends(require_device_or_admin)) -> dict[str, bool]:
+    try:
+        await ctx().playlists.rename(playlist_id, body.name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
+
+
+@router.delete("/playlists/{playlist_id}")
+async def delete_playlist(playlist_id: int, _: Principal = Depends(require_device_or_admin)) -> dict[str, bool]:
+    await ctx().playlists.delete(playlist_id)
+    return {"ok": True}
+
+
+@router.post("/playlists/{playlist_id}/items")
+async def add_playlist_item(playlist_id: int, body: PlaylistItemBody, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    try:
+        item = await ctx().playlists.add_item(playlist_id, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if item is None:
+        raise HTTPException(404, "No such playlist")
+    return item
+
+
+@router.delete("/playlists/{playlist_id}/items")
+async def remove_playlist_item(
+    playlist_id: int,
+    provider: str = Query(min_length=1),
+    uri: str = Query(min_length=1),
+    _: Principal = Depends(require_device_or_admin),
+) -> dict[str, bool]:
+    await ctx().playlists.remove_item(playlist_id, provider, uri)
+    return {"ok": True}
+
+
+@router.post("/playlists/{playlist_id}/play/{device_id}")
+async def play_playlist(
+    playlist_id: int,
+    device_id: str,
+    shuffle: bool = False,
+    p: Principal = Depends(require_device_or_admin),
+) -> dict[str, Any]:
+    device_scope(p, device_id)
+    c = ctx()
+    items = await c.playlists.items(playlist_id)
+    if not items:
+        raise HTTPException(409, "The playlist is empty")
+    try:
+        return await c.media.play_items(device_id, items, shuffle)
+    except MediaError as exc:
         raise HTTPException(409, str(exc)) from exc
 
 

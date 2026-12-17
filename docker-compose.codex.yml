@@ -1,0 +1,12 @@
+services:
+  backend:
+    environment:
+      LUMI_CALLBACK_BIND: 0.0.0.0
+    ports:
+      - "127.0.0.1:1455:1455"
+    secrets:
+      - lumi_codex
+
+secrets:
+  lumi_codex:
+    file: ${LUMI_CODEX_KEY_FILE:?Indica la ruta al secreto de Lumi en memoria}

@@ -319,7 +319,9 @@ def _api_error(resp: httpx.Response) -> ChatGPTError:
             message = str(data.get("detail") or err or "")
     except ValueError:
         message = resp.text[:200]
-    if code == "subscription_sharing_usage_limit_exceeded" or resp.status_code == 429:
+    if resp.status_code == 429:
+        return ChatGPTError("límite del plan alcanzado", status=429)
+    if code == "subscription_sharing_usage_limit_exceeded":
         message = f"Your ChatGPT plan's usage limit is reached ({USAGE_URL})"
     elif code == "subscription_sharing_user_not_eligible":
         message = "This ChatGPT plan can't be used in other apps (Go, Plus, Pro or Business are needed)"
@@ -420,11 +422,15 @@ async def respond(token: str, model: str, messages: list[dict[str, Any]], tools:
 
 
 async def _stream(token: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream"}
+    return await stream_response(API, {"Authorization": f"Bearer {token}"}, body, timeout)
+
+
+async def stream_response(base: str, headers: dict[str, str], body: dict[str, Any], timeout: float):
+    headers = {**headers, "Content-Type": "application/json", "Accept": "text/event-stream"}
     text: list[str] = []
     done: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10)) as client:
-        async with client.stream("POST", f"{API}/responses", headers=headers, json=body) as resp:
+        async with client.stream("POST", f"{base}/responses", headers=headers, json=body) as resp:
             if resp.status_code >= 400:
                 await resp.aread()
                 raise _api_error(resp)

@@ -99,6 +99,44 @@ CREATE TABLE IF NOT EXISTS playback_resume (
     playing INTEGER NOT NULL DEFAULT 1,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS search_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    query TEXT NOT NULL,
+    searched_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_history_recent ON search_history(searched_at DESC);
+CREATE TABLE IF NOT EXISTS favorites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    uri TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    subtitle TEXT NOT NULL DEFAULT '',
+    artwork TEXT,
+    added_at REAL NOT NULL,
+    UNIQUE (provider, uri)
+);
+CREATE INDEX IF NOT EXISTS idx_favorites_recent ON favorites(added_at DESC);
+CREATE TABLE IF NOT EXISTS playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS playlist_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    uri TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    subtitle TEXT NOT NULL DEFAULT '',
+    artwork TEXT,
+    position INTEGER NOT NULL,
+    added_at REAL NOT NULL,
+    UNIQUE (playlist_id, provider, uri)
+);
+CREATE INDEX IF NOT EXISTS idx_playlist_items_order ON playlist_items(playlist_id, position);
 """
 
 
@@ -133,6 +171,13 @@ class Database:
     async def executemany(self, sql: str, rows: list[tuple]) -> None:
         await self.conn.executemany(sql, rows)
         await self.conn.commit()
+
+    async def insert(self, sql: str, params: tuple | dict = ()) -> int:
+        """Run an INSERT and return the new row's id."""
+        async with self.conn.execute(sql, params) as cur:
+            rowid = cur.lastrowid
+        await self.conn.commit()
+        return int(rowid or 0)
 
     async def fetchone(self, sql: str, params: tuple | dict = ()) -> dict[str, Any] | None:
         async with self.conn.execute(sql, params) as cur:

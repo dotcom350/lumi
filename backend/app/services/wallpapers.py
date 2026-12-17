@@ -1,17 +1,23 @@
 """Wallpapers from Wikimedia Commons Featured Pictures (freely licensed, high quality).
 
 Images are fetched once per collection, downscaled by Wikimedia's thumbnailer to
-2560px wide, cached in the data volume and served locally, so displays never hot-link
+1920px wide, compressed as WebP, cached in the data volume and served locally, so displays never hot-link
 Wikimedia and keep working offline once cached. Every image keeps its author and
 license metadata, which the display shows as an attribution line (required by
 CC BY / CC BY-SA).
+
+Each wallpaper also carries a tiny blurred preview (LQIP) as an inline base64 data
+URI, so the display paints something instantly instead of a black screen while the
+full image downloads.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import html
+import io
 import json
 import logging
 import random
@@ -21,13 +27,56 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import httpx
+from PIL import Image, ImageOps
 
 log = logging.getLogger("lumi.wallpapers")
 
 API = "https://commons.wikimedia.org/w/api.php"
 REFRESH_S = 7 * 24 * 3600
-TARGET_WIDTH = 2560
+TARGET_WIDTH = 1920
+WEBP_QUALITY = 72
 MAX_PER_COLLECTION = 24
+BLUR_WIDTH = 24  # LQIP preview width in pixels
+
+
+def _make_blur(path: Path) -> str:
+    """A tiny blurred base64 WebP of a cached image, shown instantly as a placeholder."""
+    try:
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            im.thumbnail((BLUR_WIDTH, BLUR_WIDTH), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, "WEBP", quality=45, method=4)
+        return "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
+    except Exception:  # noqa: BLE001 - a missing blur just means no placeholder
+        return ""
+
+
+def _encode(data: bytes | Path, target: Path) -> tuple[int, int]:
+    if isinstance(data, Path):
+        data = data.read_bytes()
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP", "AVIF")) as image:
+            if image.width * image.height > 50_000_000:
+                raise ValueError("Image exceeds 50 megapixels")
+            original_size = image.size
+            image.thumbnail((TARGET_WIDTH, TARGET_WIDTH), Image.Resampling.LANCZOS)
+            ImageOps.exif_transpose(image, in_place=True)
+            output = io.BytesIO()
+            if image.format == "WEBP" and image.size == original_size and len(data) < 250_000:
+                output.write(data)
+            else:
+                image.save(output, "WEBP", quality=WEBP_QUALITY, method=6)
+            size = image.size
+    except (OSError, Image.DecompressionBombError, SyntaxError) as exc:
+        raise ValueError("Invalid wallpaper") from exc
+    temp = target.with_suffix(".tmp")
+    try:
+        temp.write_bytes(output.getbuffer())
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return size
 
 
 def _cat(name: str, terms: str = "") -> str:
@@ -75,11 +124,12 @@ class Wallpaper:
     width: int
     height: int
     file: str  # local cache filename
+    blur: str = ""  # inline base64 LQIP placeholder (optional)
 
     @property
     def public(self) -> dict:
         d = asdict(self)
-        d["url"] = f"/api/wallpapers/files/{self.file}"
+        d["url"] = f"/api/wallpapers/files/{Path(self.file).stem}.webp"
         return d
 
 
@@ -89,7 +139,25 @@ class WallpaperService:
         self.user_agent = f"LumiSmartDisplay/0.1 (+{contact}; self-hosted smart display) httpx/{httpx.__version__}"
         self.dir = cache_dir / "commons"
         self.dir.mkdir(parents=True, exist_ok=True)
+        self._encoder = asyncio.Lock()
         self._locks: dict[str, asyncio.Lock] = {}
+
+    async def compress(self, data: bytes, target: Path) -> tuple[int, int]:
+        async with self._encoder:
+            return await asyncio.to_thread(_encode, data, target)
+
+    async def optimized(self, source: Path, target: Path) -> Path:
+        """Convert old cache entries on first display, keeping uploaded originals."""
+        if target.exists():
+            return target
+        async with self._encoder:
+            if not target.exists():
+                try:
+                    await asyncio.to_thread(_encode, source, target)
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    log.warning("Could not optimize wallpaper %s", source.name)
+                    return source
+        return target
 
     def _index_path(self, collection: str) -> Path:
         return self.dir / f"{collection}.json"
@@ -110,6 +178,7 @@ class WallpaperService:
             raise KeyError(collection)
         fetched_at, items = self._read_index(collection)
         if items and time.time() - fetched_at < REFRESH_S:
+            await self._backfill_blur(collection, fetched_at, items)
             return [w.public for w in items]
         lock = self._locks.setdefault(collection, asyncio.Lock())
         async with lock:
@@ -124,6 +193,18 @@ class WallpaperService:
                     return [w.public for w in items]
                 raise
         return [w.public for w in items]
+
+    async def _backfill_blur(self, collection: str, fetched_at: float, items: list[Wallpaper]) -> None:
+        """Add LQIP previews to images cached before this feature, once, in place."""
+        missing = [w for w in items if not w.blur and (self.dir / w.file).exists()]
+        if not missing:
+            return
+        async with self._encoder:
+            for w in missing:
+                w.blur = await asyncio.to_thread(_make_blur, self.dir / w.file)
+            self._index_path(collection).write_text(
+                json.dumps({"fetched_at": fetched_at, "items": [asdict(w) for w in items]})
+            )
 
     async def _fetch(self, collection: str) -> list[Wallpaper]:
         spec = COLLECTIONS[collection]
@@ -168,13 +249,16 @@ class WallpaperService:
                 if not url:
                     continue
                 wid = hashlib.sha1(page["title"].encode()).hexdigest()[:16]
-                filename = f"{collection}-{wid}.jpg"
+                filename = f"{collection}-{wid}.webp"
                 target = self.dir / filename
-                if not target.exists():
+                if target.exists():
+                    with Image.open(target) as cached:
+                        width, height = cached.size
+                else:
                     try:
                         img = await client.get(url)
                         img.raise_for_status()
-                        target.write_bytes(img.content)
+                        width, height = await self.compress(img.content, target)
                     except Exception as exc:  # noqa: BLE001
                         log.info("skip %s: %s", page["title"], exc)
                         continue
@@ -188,9 +272,10 @@ class WallpaperService:
                         license=license_name,
                         license_url=_clean(meta.get("LicenseUrl", {}).get("value")),
                         source_url=info.get("descriptionurl", ""),
-                        width=info.get("thumbwidth") or info.get("width"),
-                        height=info.get("thumbheight") or info.get("height"),
+                        width=width,
+                        height=height,
                         file=filename,
+                        blur=_make_blur(target),
                     )
                 )
         if not out:
@@ -200,8 +285,12 @@ class WallpaperService:
         )
         return out
 
-    def file_path(self, filename: str) -> Path | None:
-        if not re.fullmatch(r"[a-z]+-[0-9a-f]{16}\.jpg", filename):
+    async def file_path(self, filename: str) -> Path | None:
+        if not re.fullmatch(r"[a-z]+-[0-9a-f]{16}\.(?:jpg|webp)", filename):
             return None
         path = self.dir / filename
-        return path if path.exists() else None
+        target = path.with_suffix(".webp")
+        if target.exists():
+            return target
+        legacy = path.with_suffix(".jpg")
+        return await self.optimized(legacy, target) if legacy.exists() else None

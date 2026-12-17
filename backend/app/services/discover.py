@@ -55,6 +55,17 @@ class PlayHistory:
             (HISTORY_MAX,),
         )
 
+    async def delete(self, provider: str, uri: str) -> None:
+        """Forget a single played item (so it stops seeding recommendations)."""
+        await self.db.execute("DELETE FROM play_history WHERE provider = ? AND uri = ?", (provider, uri))
+
+    async def clear(self, provider: str | None = None) -> None:
+        """Forget the whole play history, or just one provider's."""
+        if provider:
+            await self.db.execute("DELETE FROM play_history WHERE provider = ?", (provider,))
+        else:
+            await self.db.execute("DELETE FROM play_history")
+
     async def recent(self, provider: str | None = None, limit: int = RECOMMEND_LIMIT) -> list[dict[str, Any]]:
         if provider:
             rows = await self.db.fetchall("SELECT * FROM play_history WHERE provider = ? ORDER BY played_at DESC LIMIT ?", (provider, limit))

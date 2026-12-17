@@ -97,6 +97,13 @@ class SpeechService:
         provider that has a key, and finally with Whisper in the voice engine.
         Cloud providers do not report the language: the assistant infers it from the text."""
         chosen = provider or settings.voice.stt_provider
+        from . import codex
+        if chosen in codex.PROVIDERS:
+            started = time.perf_counter()
+            wav = await self.to_wav(audio, filename, content_type, strict=True)
+            text = await codex.transcribe(self.store, chosen, wav)
+            return {"text": text, "language": None, "provider": chosen,
+                    "latency_ms": round((time.perf_counter() - started) * 1000)}
         if chosen != "whisper":
             order = [chosen, *(p for p in CLOUD_STT if p != chosen)]
             wav: bytes | None = None
@@ -128,9 +135,9 @@ class SpeechService:
         elapsed = result.get("elapsed")
         return {**result, "provider": "whisper", "latency_ms": round(elapsed * 1000) if isinstance(elapsed, (int, float)) else None}
 
-    async def to_wav(self, audio: bytes, filename: str, content_type: str) -> bytes:
+    async def to_wav(self, audio: bytes, filename: str, content_type: str, strict: bool = False) -> bytes:
         """Return mono 16-bit PCM WAV at 16/24 kHz, converting in the voice engine when needed."""
-        if _is_plain_wav(audio):
+        if _is_plain_wav(audio) and (not strict or int.from_bytes(audio[24:28], "little") == 16000):
             return audio
         async with httpx.AsyncClient(timeout=60) as c:
             resp = await c.post(

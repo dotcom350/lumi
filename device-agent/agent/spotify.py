@@ -77,6 +77,18 @@ class SpotifyBridge:
         resp.raise_for_status()
         return resp.json()
 
+    async def token(self, scopes: str | None = None) -> Any:
+        params = {"scopes": scopes} if scopes else None
+        async with httpx.AsyncClient(timeout=10) as c:
+            try:
+                resp = await c.get(f"{self.url}/token", params=params)
+            except httpx.ConnectError as exc:
+                raise RuntimeError("Spotify engine is not running on this device") from exc
+        data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+        if resp.status_code >= 400:
+            raise RuntimeError(data.get("error") or f"Spotify engine error {resp.status_code}")
+        return data
+
     # -- audio ducking ----------------------------------------------------
     @property
     def playing(self) -> bool:

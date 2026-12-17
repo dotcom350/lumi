@@ -18,6 +18,7 @@ from .services.catalog import LocalLibrary, RadioSearch, YouTubeSearch
 from .services.discover import Discover, PlayHistory
 from .services.hub import Hub
 from .services.kiosks import KioskService
+from .services.library import Favorites, Playlists, SearchHistory
 from .services.media import MediaService
 from .services.settings_store import SettingsStore
 from .services.speech import SpeechService
@@ -85,6 +86,9 @@ class Context:
     levels: LevelTracks
     live_levels: LiveLevels
     kiosks: KioskService
+    search_history: SearchHistory
+    favorites: Favorites
+    playlists: Playlists
     started_at: float = time.time()
 
 

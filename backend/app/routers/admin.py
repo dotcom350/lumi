@@ -20,7 +20,7 @@ from ..config import VERSION
 from ..context import ctx
 from ..models import DeviceCreate, DeviceUpdate
 from ..security import hash_password, verify_password
-from ..services import chatgpt, gemini, meta_ai, nvidia, openai_compat, openrouter
+from ..services import chatgpt, codex, gemini, meta_ai, nvidia, openai_compat, openrouter
 from ..services.hub import AgentError, AgentUnavailable
 from ..services.speech import ELEVEN_SECRET, FISH_API, FISH_MODELS, FISH_SECRET, missing_permission
 from ..services.spotify_web import SpotifyNotLinked
@@ -30,7 +30,7 @@ router = APIRouter(prefix="/api/admin")
 public = APIRouter(prefix="/api")
 
 MAX_WALLPAPER_BYTES = 25 * 1024 * 1024
-WALLPAPER_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/avif": ".avif"}
+WALLPAPER_TYPES = {"image/jpeg", "image/png", "image/webp", "image/avif"}
 
 
 # ---------------------------------------------------------------------- auth
@@ -157,8 +157,13 @@ async def agent_call(device_id: str, body: AgentCall, _: str = Depends(require_a
 async def integrations(_: str = Depends(require_admin)) -> dict[str, Any]:
     c = ctx()
     settings = await c.store.get()
-    spotify: dict[str, Any] = {"configured": c.spotify.configured, "linked": await c.spotify.linked(), "redirect_uri": c.spotify.redirect_uri}
-    if spotify["linked"]:
+    spotify: dict[str, Any] = {
+        "configured": c.spotify.configured,
+        "linked": await c.spotify.linked(),
+        "engine": c.spotify.engine_available(),
+        "redirect_uri": c.spotify.redirect_uri,
+    }
+    if spotify["linked"] or spotify["engine"]:
         try:
             spotify["account"] = await c.spotify.me()
         except Exception as exc:  # noqa: BLE001
@@ -195,6 +200,7 @@ async def integrations(_: str = Depends(require_admin)) -> dict[str, Any]:
             "chat_model": openrouter.same_model(settings.voice.nvidia_model or nvidia.DEFAULT_MODEL, []),
             "voices": [f"{m.split('/')[-1]}{' · ' + v if v else ''}" for m, v in openrouter.TTS_VOICES],
         },
+        "codex": await codex.status(c.store),
         "chatgpt": {
             **chatgpt.status(await chatgpt.load_session(c.store)),
             "model": settings.voice.chatgpt_model,
@@ -473,6 +479,31 @@ async def openrouter_status(_: str = Depends(require_admin)) -> dict[str, Any]:
 
 
 # ChatGPT (Sign in with ChatGPT, the user's own plan) --------------------------
+@router.post("/integrations/codex/login")
+async def codex_login(_: str = Depends(require_admin)):
+    try:
+        return await codex.start(ctx().store)
+    except chatgpt.ChatGPTError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/integrations/codex")
+async def codex_status(_: str = Depends(require_admin)):
+    return await codex.status(ctx().store)
+
+
+@router.delete("/integrations/codex")
+async def codex_logout(_: str = Depends(require_admin)):
+    await codex.logout(ctx().store)
+    return {"ok": True}
+
+
+@router.put("/integrations/openai/key")
+async def openai_key(body: SecretBody, _: str = Depends(require_admin)):
+    await ctx().store.set_secret(codex.API_KEY, body.value.strip() or None)
+    return {"ok": True}
+
+
 class ChatGPTCallback(BaseModel):
     url: str = Field(min_length=10, max_length=8000)
 
@@ -573,7 +604,7 @@ async def stt_test(body: SttTest, _: str = Depends(require_admin)) -> dict[str, 
     c = ctx()
     settings = await c.store.get()
     language = "es" if body.language == "es" else "en"
-    provider = body.provider if body.provider in ("whisper", "meta", "nvidia", "openrouter", "gemini") else None
+    provider = body.provider if body.provider in (*codex.PROVIDERS, "whisper", "meta", "nvidia", "openrouter", "gemini") else None
     try:
         sample = await c.speech.synthesize(STT_SAMPLES[language], language, settings, provider="piper")
     except httpx.HTTPError as exc:
@@ -581,6 +612,8 @@ async def stt_test(body: SttTest, _: str = Depends(require_admin)) -> dict[str, 
     started = time.perf_counter()
     try:
         result = await c.speech.transcribe_for(sample.wav, "sample.wav", "audio/wav", settings, provider=provider)
+    except chatgpt.ChatGPTError as exc:
+        raise HTTPException(502, str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"Speech recognition unavailable: {exc}") from exc
     return {"expected": STT_SAMPLES[language], "text": result.get("text", ""), "provider": result.get("provider"),
@@ -595,7 +628,7 @@ class AiTest(BaseModel):
 async def ai_test(body: AiTest, _: str = Depends(require_admin)) -> dict[str, Any]:
     try:
         return await ctx().assistant.probe(body.language)
-    except (meta_ai.MetaError, openai_compat.GatewayError) as exc:
+    except (chatgpt.ChatGPTError, meta_ai.MetaError, openai_compat.GatewayError) as exc:
         raise HTTPException(502, str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(502, f"Language model unreachable: {exc}") from exc
@@ -650,18 +683,20 @@ async def rescan(_: str = Depends(require_admin)) -> dict[str, Any]:
 # ---------------------------------------------------------------------- wallpapers
 @router.post("/wallpapers")
 async def upload_wallpaper(file: UploadFile = File(...), _: str = Depends(require_admin)) -> dict[str, Any]:
-    ext = WALLPAPER_TYPES.get(file.content_type or "")
-    if not ext:
+    if file.content_type not in WALLPAPER_TYPES:
         raise HTTPException(415, "Use JPEG, PNG, WebP or AVIF")
     data = await file.read(MAX_WALLPAPER_BYTES + 1)
     if len(data) > MAX_WALLPAPER_BYTES:
         raise HTTPException(413, "Image too large (max 25 MB)")
     wid = uuid.uuid4().hex[:12]
-    filename = f"{wid}{ext}"
-    (ctx().cfg.wallpaper_dir / filename).write_bytes(data)
+    filename = f"{wid}.display.webp"
+    try:
+        await ctx().wallpapers.compress(data, ctx().cfg.wallpaper_dir / filename)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid image or larger than 50 megapixels") from exc
     await ctx().db.execute(
         "INSERT INTO wallpapers(id, filename, content_type, created_at) VALUES(?,?,?,?)",
-        (wid, filename, file.content_type, time.time()),
+        (wid, filename, "image/webp", time.time()),
     )
     return {"id": wid, "url": f"/api/wallpapers/custom/{wid}"}
 
@@ -671,7 +706,10 @@ async def delete_wallpaper(wid: str, _: str = Depends(require_admin)) -> dict[st
     row = await ctx().db.fetchone("SELECT * FROM wallpapers WHERE id = ?", (wid,))
     if not row:
         raise HTTPException(404)
-    (ctx().cfg.wallpaper_dir / row["filename"]).unlink(missing_ok=True)
+    path = ctx().cfg.wallpaper_dir / row["filename"]
+    path.unlink(missing_ok=True)
+    if not path.name.endswith(".display.webp"):
+        path.with_suffix(".display.webp").unlink(missing_ok=True)
     await ctx().db.execute("DELETE FROM wallpapers WHERE id = ?", (wid,))
     return {"ok": True}
 
