@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS timers (
     label TEXT NOT NULL DEFAULT '',
     duration_s REAL NOT NULL,
     ends_at REAL NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'timer'
 );
 CREATE TABLE IF NOT EXISTS wallpapers (
     id TEXT PRIMARY KEY,
@@ -158,7 +159,15 @@ class Database:
         await self._conn.execute("PRAGMA journal_mode=WAL")
         await self._conn.execute("PRAGMA foreign_keys=ON")
         await self._conn.executescript(SCHEMA)
+        await self._migrate()
         await self._conn.commit()
+
+    async def _migrate(self) -> None:
+        """Columns added after a table first shipped (CREATE TABLE IF NOT EXISTS doesn't add them)."""
+        assert self._conn is not None
+        cols = {r[1] for r in await self._conn.execute_fetchall("PRAGMA table_info(timers)")}
+        if "kind" not in cols:
+            await self._conn.execute("ALTER TABLE timers ADD COLUMN kind TEXT NOT NULL DEFAULT 'timer'")
 
     async def close(self) -> None:
         if self._conn:

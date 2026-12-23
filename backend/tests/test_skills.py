@@ -81,12 +81,21 @@ def test_assistant_runs_a_skill_and_reads_the_mapped_fields(client, admin, devic
     assert json.loads(hook.calls.last.request.read()) == {"city": "Miami"}
     result = r.json()["actions"][0]["result"]
     assert result["ok"] is True and result["result"] == {"Título": "Lluvia en Miami", "Fecha": "2026-12-22"}
-    assert result["how_to_say_it"] == "Lee el título y luego la fecha."
+    assert result["skill_prompt"] == "Lee el título y luego la fecha."
+    assert "precedence" in result["priority"]
+    assert result["answer_language"].startswith("Spanish")  # the content is Spanish: so is the whole answer
     rules = result["reading_rules"]
-    assert "language it is written in" in rules and "don't translate" in rules and "completely" in rules
+    assert "language they are written in" in rules and "never translated" in rules and "completely" in rules
     assert r.json()["reply"] == "Lluvia en Miami, del 22 de diciembre."
 
 
 def test_no_skills_no_tool(client, admin, device):
     assert sk.tool([]) is None
     assert sk.tool([{"name": "X", "description": "", "enabled": False}]) is None
+
+
+def test_content_language():
+    assert sk._content_language({"t": "Él soportó el castigo para que nosotros tuviéramos paz"}) == "Spanish"
+    assert sk._content_language({"t": "The quick brown fox jumps over the lazy dog"}) == "English"
+    assert sk._content_language({"ref": "Is. 53:5"}, "Di únicamente la referencia bíblica completa") == "Spanish"
+    assert sk._content_language({"n": 3}) == ""

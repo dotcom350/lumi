@@ -874,15 +874,21 @@ async def test_skill(body: SkillTest, _: str = Depends(require_admin)) -> dict[s
         saved = await ctx().skills.get(body.id, secrets=True)
         if saved:
             data.headers = {k: v or saved["headers"].get(k, "") for k, v in data.headers.items()}
+    from ..services import localtime
+
+    c = ctx()
+    settings = await c.store.get()
+    now = await localtime.now(settings, c.weather)
     started = time.perf_counter()
     try:
-        answer, status = await sk.call(data, body.input)
+        answer, status = await sk.call(data, body.input, now)
     except sk.SkillError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, "status": status, "ms": round((time.perf_counter() - started) * 1000),
             "data": answer if not isinstance(answer, str) else answer[:5000],
             "paths": sk.paths(answer) if not isinstance(answer, str) else [],
-            "mapped": sk.map_fields(answer, data.fields) if data.fields and not isinstance(answer, str) else None}
+            "mapped": sk.map_fields(answer, data.fields) if data.fields and not isinstance(answer, str) else None,
+            "variables": localtime.variables(now, "es", settings.general.clock_format)}
 
 
 def _skill_in(body: dict[str, Any], model: Any) -> Any:

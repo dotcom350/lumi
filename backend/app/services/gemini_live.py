@@ -35,8 +35,10 @@ OUT_RATE = 24000
 MAX_SESSION_S = 15 * 60
 LIVE_NOTE = (
     " This is a live spoken conversation: you hear the user directly and answer out loud. "
+    "Reply in the language of the user's last words (Spanish to Spanish, English to English, any other the same), never "
+    "in a different one because of earlier turns or the system language. "
     "Talk naturally, like a person on a call: short, warm and to the point "
-    "(except when reading out a skill's text: then read all of it, as its reading_rules say). "
+    "(except when a skill answers: then follow its skill_prompt and reading_rules, even if that means a long answer). "
     "Before a tool call that takes a moment, you may say a couple of words (e.g. \"Un momento\"). "
     "If the user interrupts you, stop and listen. "
     "The user may pause in the middle of a sentence to think: if what you heard sounds unfinished, "
@@ -50,7 +52,9 @@ END_TOOL = {
     "name": "end_conversation",
     "description": ("Stop listening and close the conversation. Call it when the user is done: they say goodbye, "
                     "thanks and nothing else, \"that's all\", \"eso es todo\", \"ya está\", \"nada más\", or ask you to stop "
-                    "listening. Say a very short goodbye in the same turn."),
+                    "listening. ALWAYS answer out loud first, warmly and briefly, in their language, to what they said: "
+                    "\"gracias\" -> \"¡De nada, señor! Aquí estoy si me necesita.\"; \"está bien\" / \"perfecto\" -> "
+                    "\"¡Perfecto! Cualquier cosa me avisa.\" Never close without saying something."),
     "parameters": {"type": "object", "properties": {}},
 }
 
@@ -112,6 +116,9 @@ class LiveBridge:
         v = settings.voice
         self.language = settings.general.language if settings.general.language in ("es", "en") else "es"
         voice = (v.gemini_voice_es if self.language == "es" else v.gemini_voice_en) or gemini.DEFAULT_VOICE
+        from . import localtime
+
+        await localtime.zone(settings, self.assistant.weather)  # the house's date and time in the prompt
         system = self.assistant._system_prompt(settings, self.language) + LIVE_NOTE
         if v.wake_name.strip():
             system += f" People call you “{v.wake_name.strip()}”: that is your name, and they may start with it."

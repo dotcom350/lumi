@@ -191,6 +191,7 @@ export interface Timer {
   duration_s: number;
   ends_at: number;
   created_at: number;
+  kind?: "timer" | "alarm";
 }
 
 export interface MediaItem {

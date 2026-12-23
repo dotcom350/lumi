@@ -8,11 +8,17 @@ and never sent to the displays.
 
 Paths: dots and indexes, ``items.0.title`` or ``items[0].title``; ``*`` takes every item of a
 list (``items.*.title``). ``{input}`` in the URL or body is replaced by what you said with the
-request (e.g. a city or a name), URL-encoded in the URL.
+request (e.g. a city or a name), URL-encoded in the URL; ``{date}`` (YYYY-MM-DD) and ``{time}``
+(HH:MM) are the house's local date and time.
+
+Every answer also carries built-in variables for the prompt: {Fecha}, {Hora} and {Saludo}
+("Buenos días" / "Buenas tardes" / "Buenas noches" by the local time), or {Date}, {Time} and
+{Greeting} when the skill's content is in English.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import time
@@ -44,7 +50,9 @@ class SkillIn(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     body: str = Field("", max_length=8000)  # JSON for POST; may contain {input}
     fields: list[SkillField] = Field(default_factory=list)
-    instructions: str = Field("", max_length=400)  # how to say it, e.g. "read the title, then the date"
+    # The skill's prompt: how the assistant must handle and say this skill's answer. It takes
+    # precedence over the assistant's usual style (brevity, tone) whenever the skill runs.
+    instructions: str = Field("", max_length=4000)
     enabled: bool = True
 
 
@@ -108,17 +116,19 @@ def map_fields(data: Any, fields: list[SkillField]) -> dict[str, Any]:
     return result
 
 
-def _fill(text: str, value: str, url: bool) -> str:
+def _fill(text: str, value: str, url: bool, now: dt.datetime | None = None) -> str:
+    now = now or dt.datetime.now().astimezone()
+    text = text.replace("{date}", now.strftime("%Y-%m-%d")).replace("{time}", now.strftime("%H:%M"))
     return text.replace("{input}", quote(value) if url else json.dumps(value)[1:-1])
 
 
-async def call(skill: SkillIn, user_input: str = "") -> tuple[Any, int]:
+async def call(skill: SkillIn, user_input: str = "", now: dt.datetime | None = None) -> tuple[Any, int]:
     """Run the webhook. Returns (JSON or text, HTTP status)."""
-    url = _fill(skill.url, user_input, True)
+    url = _fill(skill.url, user_input, True, now)
     headers = {"Accept": "application/json", **skill.headers}
     content = None
     if skill.method == "POST":
-        content = _fill(skill.body, user_input, False) if skill.body else "{}"
+        content = _fill(skill.body, user_input, False, now) if skill.body else "{}"
         headers.setdefault("Content-Type", "application/json")
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_S, follow_redirects=True) as client:
@@ -149,6 +159,28 @@ def tool(skills: list[dict[str, Any]]) -> dict[str, Any] | None:
             "input": {"type": "string", "description": "Optional detail the user gave with the request (a city, a name, a date…)."},
         }, "required": ["name"]},
     }}
+
+
+def _texts(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [t for v in value.values() for t in _texts(v)]
+    if isinstance(value, list):
+        return [t for v in value for t in _texts(v)]
+    return []
+
+
+def _content_language(result: Any, prompt: str = "") -> str:
+    """"Spanish" / "English" when the skill's text (or, failing that, its prompt) clearly is."""
+    from .assistant import _guess_language
+
+    text = " ".join(_texts(result))[:4000]
+    if len(text.split()) < 4:
+        text = f"{text} {prompt}"
+    if len(text.split()) < 4:
+        return ""
+    return "Spanish" if _guess_language(text, "") == "es" else "English" if _guess_language(text, "") == "en" else ""
 
 
 class SkillStore:
@@ -205,12 +237,16 @@ class SkillStore:
     async def delete(self, skill_id: str) -> None:
         await self.db.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
 
-    async def run(self, name: str, user_input: str = "", language: str = "es") -> dict[str, Any]:
+    async def run(self, name: str, user_input: str = "", language: str = "es", now: dt.datetime | None = None,
+                  clock: str = "12h") -> dict[str, Any]:
         """What the assistant gets: the mapped fields (or the raw answer when nothing is mapped)."""
         skill = await self.by_name(name)
         if not skill or not skill.enabled:
             raise SkillError(f"There is no skill called {name}")
-        data, _ = await call(skill, user_input)
+        from . import localtime
+
+        now = now or dt.datetime.now().astimezone()
+        data, _ = await call(skill, user_input, now)
         out: dict[str, Any] = {"skill": skill.name}
         if skill.fields and not isinstance(data, str):
             out["result"] = map_fields(data, skill.fields)
@@ -219,11 +255,19 @@ class SkillStore:
             out["result"] = text[:RAW_LIMIT]
         # Instructions may be written in any language: they say how to read it, not which language
         # to use. Text is read in the language it is written in, never translated.
-        out["reading_rules"] = ("This is a reading, so the usual rule to answer briefly does NOT apply: read every field "
-                                "completely, in order, word for word, from the first word to the last. Read it in the language it "
-                                "is written in (Spanish text in Spanish, with Spanish pronunciation; English text in English); "
-                                "don't translate, summarize, shorten or skip anything unless the skill's instructions say so. "
-                                "Expand abbreviations as they would be read aloud.")
+        lang = _content_language(out["result"], skill.instructions)
+        # Built-in variables, in the content's language: {Fecha} {Hora} {Saludo} / {Date} {Time} {Greeting}.
+        out["variables"] = localtime.variables(now, "en" if lang == "English" else "es", clock)
+        if lang:
+            out["answer_language"] = (f"{lang}: this skill's content is in {lang}, so say your whole answer for it in {lang} "
+                                      "(references, numbers, dates and your own words too), whatever language the conversation uses.")
+        out["reading_rules"] = ("Read the text values in the language they are written in (Spanish text in Spanish, with "
+                                "Spanish pronunciation; English text in English), never translated. Unless the skill prompt "
+                                "says otherwise, the usual rule to answer briefly does NOT apply: read every field completely, in "
+                                "order, word for word, and expand abbreviations as they are read aloud.")
         if skill.instructions:
-            out["how_to_say_it"] = skill.instructions
+            out["skill_prompt"] = skill.instructions
+            out["priority"] = ("Follow skill_prompt exactly for this answer: it was written by the user for this skill and takes "
+                               "precedence over your usual style, length and tone. {Name} in it refers to the field of that name in result, "
+                               "or to the built-in value of that name in variables (date, time, greeting).")
         return out

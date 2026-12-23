@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..auth import Principal, device_scope, require_device_or_admin
 from ..context import ctx
@@ -84,6 +84,23 @@ async def cancel_timer(timer_id: str, p: Principal = Depends(require_device_or_a
     if p.device_id:
         await ctx().hub.to_displays(p.device_id, {"type": "timers", "timers": await ctx().timers.list(p.device_id)})
     return {"ok": ok}
+
+
+class SnoozeBody(BaseModel):
+    minutes: int = Field(5, ge=1, le=60)
+    label: str = Field("", max_length=60)
+
+
+@router.post("/timers/snooze")
+async def snooze(body: SnoozeBody, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """The ringing alarm again in a few minutes (the display's "Snooze" button)."""
+    if not p.device_id:
+        raise HTTPException(400, "Only a display can snooze")
+    c = ctx()
+    alarm = await c.timers.create(p.device_id, body.minutes * 60, body.label, kind="alarm")
+    await c.hub.to_displays(p.device_id, {"type": "alarm_stop"})
+    await c.hub.to_displays(p.device_id, {"type": "timers", "timers": await c.timers.list(p.device_id)})
+    return alarm
 
 
 # ---------------------------------------------------------------------- wallpapers

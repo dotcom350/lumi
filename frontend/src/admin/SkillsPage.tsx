@@ -1,5 +1,5 @@
-import { ArrowRight, Check, Loader2, Play, Plus, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { ArrowRight, Check, Loader2, Play, Plus, Sparkles, Trash2, Wand2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,6 +34,7 @@ interface TestResult {
   data?: unknown;
   paths?: { path: string; sample: unknown }[];
   mapped?: Record<string, unknown> | null;
+  variables?: Record<string, string>;
 }
 
 /** "data.items.0.texto_biblico" -> "Texto biblico": a readable default name for a field. */
@@ -181,6 +182,8 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
         </Row>
       </Group>
 
+      <PromptEditor value={s.instructions} fields={s.fields} onChange={(instructions) => set({ instructions })} />
+
       <Group
         title="Webhook"
         footer="Use {input} in the URL or body for a detail said with the request (“the news about Miami” → Miami). Header values are stored encrypted and never shown again; leave one empty to keep its saved value."
@@ -266,6 +269,15 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
                 ))}
               </div>
             )}
+            {test.variables && (
+              <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-xl border border-amber-400/25 bg-amber-400/5 p-3 text-sm">
+                {Object.entries(test.variables).map(([k, v]) => (
+                  <span key={k}>
+                    <span className="font-mono text-amber-200">{`{${k}}`}</span> <span className="text-muted-foreground">{v}</span>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </Group>
@@ -313,9 +325,6 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
             <Plus className="mr-1 h-4 w-4" /> Add field by hand
           </Button>
         </div>
-        <Row label="How to say it" hint="Optional, e.g. “Lee primero el título y luego la fecha”.">
-          <Input value={s.instructions} maxLength={400} onChange={(e) => set({ instructions: e.target.value })} aria-label="How to say it" />
-        </Row>
       </Group>
 
       {s.id && (
@@ -324,5 +333,153 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
         </Button>
       )}
     </Page>
+  );
+}
+
+const PROMPT_MAX = 4000;
+
+/** Variables every skill gets, filled with the house's local time (Spanish names; English text gets Date/Time/Greeting too). */
+const BUILTINS = [
+  { name: "Saludo", hint: "Buenos días / Buenas tardes / Buenas noches, by the hour" },
+  { name: "Fecha", hint: "e.g. martes 23 de diciembre de 2026" },
+  { name: "Hora", hint: "e.g. 8:15 a. m." },
+]
+
+/** Starting points for a skill's prompt; {Name} stands for a mapped field. */
+const TEMPLATES: { label: string; text: (f: string[]) => string }[] = [
+  {
+    label: "Read it all",
+    text: (f) =>
+      `Lee en voz alta, completo y palabra por palabra, en este orden: ${f.length ? f.map((x) => `{${x}}`).join(", ") : "todos los campos"}.\n` +
+      "No resumas ni omitas nada. Desarrolla las abreviaturas (por ejemplo, «Is.» → «Isaías», «53:5» → «capítulo cincuenta y tres, versículo cinco»).\n" +
+      "Habla con calidez y naturalidad, con pausas, como una persona real.",
+  },
+  {
+    label: "Short summary",
+    text: (f) =>
+      `Resume en dos o tres frases lo más importante de ${f.length ? f.map((x) => `{${x}}`).join(" y ") : "la respuesta"}.\n` +
+      "Empieza por lo esencial, sin rodeos, y termina ofreciendo leerlo completo si lo quiero.",
+  },
+  {
+    label: "News anchor",
+    text: (f) =>
+      `Preséntalo como un locutor de noticias: un titular con ${f[0] ? `{${f[0]}}` : "el dato principal"} y después los detalles` +
+      `${f.length > 1 ? ` (${f.slice(1).map((x) => `{${x}}`).join(", ")})` : ""}.\nTono claro y animado, frases cortas.`,
+  },
+  {
+    label: "Just the data",
+    text: (f) =>
+      `Di solo ${f.length ? f.map((x) => `{${x}}`).join(", ") : "el dato pedido"}, sin introducción ni comentarios.\n` +
+      "Si un campo viene vacío, dilo en una frase.",
+  },
+];
+
+/** The skill's own prompt: a roomy editor with templates and insertable fields. */
+function PromptEditor({ value, fields, onChange }: { value: string; fields: SkillField[]; onChange: (v: string) => void }) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  const names = fields.map((f) => f.label || f.path).filter(Boolean);
+
+  const insert = (text: string) => {
+    const el = area.current;
+    const at = el ? el.selectionStart : value.length;
+    const end = el ? el.selectionEnd : value.length;
+    const next = (value.slice(0, at) + text + value.slice(end)).slice(0, PROMPT_MAX);
+    onChange(next);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(at + text.length, at + text.length);
+    });
+  };
+
+  const applyTemplate = (text: string) => {
+    if (value.trim() && !confirm("Replace the current prompt with this template?")) return;
+    onChange(text.slice(0, PROMPT_MAX));
+  };
+
+  const left = PROMPT_MAX - value.length;
+
+  return (
+    <section className="overflow-hidden rounded-[1.5rem] border border-violet-400/30 bg-gradient-to-br from-violet-500/15 via-fuchsia-500/5 to-sky-500/10 shadow-[0_20px_60px_-30px_rgba(139,92,246,.6)]">
+      <header className="flex items-start gap-3 px-5 pb-3 pt-5">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-violet-500/25 text-violet-200">
+          <Sparkles className="h-5 w-5" />
+        </span>
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold">Prompt</h2>
+          <p className="text-sm text-muted-foreground">
+            How the assistant must handle this skill's answer, every time. It takes precedence over its usual style: length, order, tone, what to leave out.
+          </p>
+        </div>
+      </header>
+
+      <div className="flex flex-wrap items-center gap-2 px-5 pb-3">
+        <span className="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          <Wand2 className="h-3.5 w-3.5" /> Start from
+        </span>
+        {TEMPLATES.map((t) => (
+          <button
+            key={t.label}
+            type="button"
+            onClick={() => applyTemplate(t.text(names))}
+            className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs hover:bg-white/15"
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="px-5">
+        <textarea
+          ref={area}
+          value={value}
+          maxLength={PROMPT_MAX}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={
+            "Example:\nLee primero {Título}. Luego di la cita {Referencia} seguida de «que dice:» y lee {Texto} completo.\n" +
+            "Termina con {Comentario}, palabra por palabra.\nTono cálido y pausado, como una persona leyendo en voz alta."
+          }
+          className="min-h-[14rem] w-full resize-y rounded-2xl border border-white/10 bg-black/40 px-4 py-3 text-[15px] leading-relaxed outline-none placeholder:text-white/30 focus:border-violet-400/60 focus:ring-2 focus:ring-violet-400/20"
+          aria-label="Skill prompt"
+        />
+      </div>
+
+      <footer className="flex flex-wrap items-center justify-between gap-3 px-5 pb-5 pt-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Insert field</span>
+          {names.length ? (
+            names.map((n) => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => insert(`{${n}}`)}
+                className="rounded-lg border border-sky-400/30 bg-sky-400/10 px-2 py-0.5 font-mono text-xs text-sky-200 hover:bg-sky-400/20"
+              >
+                {`{${n}}`}
+              </button>
+            ))
+          ) : (
+            <span className="text-xs text-muted-foreground">Map fields below (Test → tick) to insert them here.</span>
+          )}
+        </div>
+        <div className="flex basis-full flex-wrap items-center gap-2">
+          <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Built-in</span>
+          {BUILTINS.map((b) => (
+            <button
+              key={b.name}
+              type="button"
+              title={b.hint}
+              onClick={() => insert(`{${b.name}}`)}
+              className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 font-mono text-xs text-amber-200 hover:bg-amber-400/20"
+            >
+              {`{${b.name}}`}
+            </button>
+          ))}
+          <span className="text-xs text-muted-foreground">Your local date, time and a greeting for the time of day.</span>
+        </div>
+        <span className={`text-xs tabular-nums ${left < 200 ? "text-amber-300" : "text-muted-foreground"}`}>
+          {value.length} / {PROMPT_MAX}
+        </span>
+      </footer>
+    </section>
   );
 }

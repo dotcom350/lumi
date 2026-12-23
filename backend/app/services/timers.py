@@ -25,9 +25,11 @@ class TimerService:
         for t in await self.db.fetchall("SELECT * FROM timers"):
             self._schedule(t)
 
-    async def create(self, device_id: str, seconds: float, label: str = "") -> dict[str, Any]:
-        if seconds <= 0 or seconds > 24 * 3600:
-            raise ValueError("Timers must be between 1 second and 24 hours")
+    async def create(self, device_id: str, seconds: float, label: str = "", kind: str = "timer") -> dict[str, Any]:
+        """`kind`: "timer" (a countdown) or "alarm" (rings at a time of day, up to a week ahead)."""
+        limit = 8 * 24 * 3600 if kind == "alarm" else 24 * 3600
+        if seconds <= 0 or seconds > limit:
+            raise ValueError("Timers must be between 1 second and 24 hours" if kind != "alarm" else "Alarms can be set up to a week ahead")
         now = time.time()
         timer = {
             "id": uuid.uuid4().hex[:10],
@@ -36,9 +38,10 @@ class TimerService:
             "duration_s": seconds,
             "ends_at": now + seconds,
             "created_at": now,
+            "kind": "alarm" if kind == "alarm" else "timer",
         }
         await self.db.execute(
-            "INSERT INTO timers(id, device_id, label, duration_s, ends_at, created_at) VALUES(:id,:device_id,:label,:duration_s,:ends_at,:created_at)",
+            "INSERT INTO timers(id, device_id, label, duration_s, ends_at, created_at, kind) VALUES(:id,:device_id,:label,:duration_s,:ends_at,:created_at,:kind)",
             timer,
         )
         self._schedule(timer)

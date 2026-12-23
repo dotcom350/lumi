@@ -26,6 +26,7 @@ export interface Recording {
 
 const FRAME_MS = 80;
 const RECENT_FRAMES = 60; // ~4.8 s kept for pre-roll (a request said with the name, confirming a wake word)
+const LOUD_OVER_MUSIC = 0.15; // ~9 dB over the music's quieter moments
 const FLOOR_FRAMES = 38; // ~3 s of levels for the background noise estimate
 const GESTURES = ["pointerdown", "touchend", "keydown"] as const;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -48,6 +49,11 @@ export class VoiceListener {
   onWake: ((word: WakeWordId, score: number) => void) | null = null;
   /** Wake by name: a short burst of speech (≤3.5 s) to check for the name, as WAV. */
   onPhrase: ((wav: Blob, ms: number) => void) | null = null;
+  /** With music playing: someone spoke up well over it (lower the music so they're heard). */
+  onLoud: (() => void) | null = null;
+  private music = false;
+  private loudMs = 0;
+  private lastLoud = 0;
   /** Diagnostics for the server log (status changes, detections, near misses, speed). */
   onReport: ((event: Record<string, unknown>) => void) | null = null;
 
@@ -142,6 +148,12 @@ export class VoiceListener {
   setDetecting(on: boolean): void {
     if (on && !this.detecting) this.post({ type: "reset" });
     this.detecting = on;
+  }
+
+  /** Music or a video is playing in the room: watch for a voice rising over it. */
+  setMusic(on: boolean): void {
+    this.music = on;
+    this.loudMs = 0;
   }
 
   /** Spot short phrases for wake-by-name (works without the wake word models, too). */
@@ -380,6 +392,19 @@ export class VoiceListener {
     else {
       if (this.detecting && this.workerReady) this.post({ type: "frame", pcm });
       if (this.detecting && this.spotting) this.spotPhrase(pcm, lvl);
+      if (this.detecting && this.music) this.spotLoud(lvl);
+    }
+  }
+
+  /** A voice well over the music for a quarter second (a beat or a hit is shorter). */
+  private spotLoud(lvl: number): void {
+    const floor = this.levels.length > 5 ? noiseFloor(this.levels) : 1;
+    this.loudMs = lvl > floor + LOUD_OVER_MUSIC ? this.loudMs + FRAME_MS : 0;
+    const now = performance.now();
+    if (this.loudMs >= 240 && now - this.lastLoud > 5000) {
+      this.lastLoud = now;
+      this.loudMs = 0;
+      this.onLoud?.();
     }
   }
 

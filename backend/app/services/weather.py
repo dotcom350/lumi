@@ -77,6 +77,7 @@ class WeatherService:
         condition, text = describe(int(cur["weather_code"]), lang)
         daily = data["daily"]
         result = {
+            "timezone": data.get("timezone"),  # of the weather location: the house's local time
             "temperature": round(cur["temperature_2m"]),
             "apparent": round(cur["apparent_temperature"]),
             "humidity": cur["relative_humidity_2m"],

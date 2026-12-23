@@ -22,6 +22,12 @@ interface DisplayState {
   media: MediaSnapshot | null;
   assistant: AssistantState;
   timers: Timer[];
+  /** A timer just set by voice: shown big for a moment. */
+  timerAdded: string | null;
+  /** A timer or alarm that went off and is ringing now. */
+  ringing: Timer | null;
+  /** Timers and alarms shown full screen (asked by voice or a tap on one); stays until closed. */
+  timerFull: boolean;
   micMuted: boolean;
   playbackOwner: boolean;
   screen: Screen;
@@ -31,6 +37,8 @@ interface DisplayState {
   wake: WakeStatus;
   /** This display's own voice conversation, set locally (media goes quiet while it lasts). */
   talk: Talk;
+  /** Music lowered for a moment because someone spoke up over it (so the wake word is heard). */
+  hush: boolean;
   /** Where the player screen wants the video card (the video itself lives in BrowserPlayer). */
   videoSlot: Rect | null;
   videoFull: boolean;
@@ -49,6 +57,9 @@ export const useDisplay = create<DisplayState>((set) => ({
   media: null,
   assistant: { state: "idle" },
   timers: [],
+  timerAdded: null,
+  ringing: null,
+  timerFull: false,
   micMuted: false,
   playbackOwner: false,
   screen: "auto",
@@ -56,6 +67,7 @@ export const useDisplay = create<DisplayState>((set) => ({
   levels: { mic: 0, assistant: 0, bands: null },
   wake: "off",
   talk: "off",
+  hush: false,
   videoSlot: null,
   videoFull: false,
   searchTab: null,

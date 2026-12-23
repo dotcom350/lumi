@@ -155,7 +155,7 @@ def test_plain_actions_are_confirmed_without_another_round():
     assert _quick_reply(_done("media_control", {"action": "pause"}, {}), "es", "") == "En pausa."
     played = _done("play_youtube", {"query": "piano"}, {"playing": {"title": "Debussy - Clair de Lune (Official Video) [4K] | Relaxing 🎹"}})
     assert _quick_reply(played, "es", "señor") == "Reproduciendo Debussy - Clair de Lune, señor."
-    assert _quick_reply(_done("set_timer", {"seconds": 90}, {"seconds": 90}), "es", "") == "Temporizador de un minuto y 30 segundos en marcha."
+    assert _quick_reply(_done("set_timer", {"seconds": 90}, {"seconds": 90}), "es", "") == "Temporizador de un minuto y 30 segundos en marcha. ¿Lo dejo en pantalla completa?"
     # The model answers when there's something to explain or phrase.
     assert _quick_reply(_done("set_timer", {"seconds": 600, "label": "pasta"}, {"seconds": 600}), "es", "") is None
     assert _quick_reply([{"tool": "set_volume", "args": {}, "result": {"ok": False, "error": "offline"}}], "es", "") is None

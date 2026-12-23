@@ -225,8 +225,8 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
         break;
       case "end_conversation":
         closing = true;
-        // The goodbye may come before or after this; end when it has played (or none comes).
-        window.setTimeout(() => void out.idle().then(end), 2500);
+        // The goodbye ("¡De nada!") may come before or after this: end once it has played, or if none comes.
+        window.setTimeout(() => void out.idle().then(end), replyText ? 2500 : 6000);
         break;
       case "turn_complete":
         if (closing && replyText && msg.final !== false) return void out.idle().then(end);

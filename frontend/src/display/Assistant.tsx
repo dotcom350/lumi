@@ -42,7 +42,7 @@ export function AssistantOverlay({ lang }: { lang: Lang }) {
     <AnimatePresence>
       {visible && assistant.state !== "error" && (
         <motion.div
-          className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex flex-col items-center gap-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+          className="pointer-events-none fixed inset-x-0 bottom-0 z-[66] flex flex-col items-center gap-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
           initial={{ opacity: 0, y: 40 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 40 }}
@@ -233,7 +233,7 @@ export function WakeWord({ lang, send }: { lang: Lang; send: (msg: unknown) => v
   // Music or a video in the room drowns part of “Hey Jarvis”: a little more sensitive while it plays.
   const playing = useDisplay((s) => mediaPlaying(s.media));
   const base = 1 - (voice?.wake_sensitivity ?? 0.5);
-  const threshold = Math.round((playing ? Math.max(0.2, Math.min(base, base * 0.75)) : base) * 100) / 100;
+  const threshold = Math.round((playing ? Math.max(0.2, Math.min(base, base * 0.7)) : base) * 100) / 100;
   const enabled = !!device && !!voice && voice.display_wake_word !== false && device.config.mic_enabled !== false && !micMuted && !agentVoice && (words.length > 0 || !!wakeName);
   const label = [...(wakeName ? [wakeName] : []), ...words.map((w) => WAKE_LABELS[w])].map((w) => `“${w}”`).join(" / ");
 
@@ -250,7 +250,8 @@ export function WakeWord({ lang, send }: { lang: Lang; send: (msg: unknown) => v
     voiceListener.onWake = (word) => {
       const id = useDisplay.getState().device?.id;
       if (!id || checking) return;
-      if (!verify) return void runCommand(id, send, { wakeWord: word, chime });
+      // With music on, the recognizer mostly hears the music and says no: trust the detector then.
+      if (!verify || mediaPlaying(useDisplay.getState().media)) return void runCommand(id, send, { wakeWord: word, chime });
       // Confirm with the server's speech recognizer: a click, a key or the TV is not "Alexa".
       const heardAt = performance.now();
       checking = true;
@@ -279,6 +280,24 @@ export function WakeWord({ lang, send }: { lang: Lang; send: (msg: unknown) => v
   }, [send, chime, verify]);
 
   useEffect(() => voiceListener.setPhraseSpotting(enabled && !!wakeName), [enabled, wakeName]);
+
+  // Music on: a voice rising over it lowers the music for a few seconds, so the name (said again,
+  // or the rest of it) is heard clearly by the detectors.
+  useEffect(() => {
+    voiceListener.setMusic(enabled && playing);
+    if (!enabled || !playing) return;
+    let id = 0;
+    voiceListener.onLoud = () => {
+      set({ hush: true });
+      clearTimeout(id);
+      id = window.setTimeout(() => set({ hush: false }), 4000);
+    };
+    return () => {
+      voiceListener.onLoud = null;
+      clearTimeout(id);
+      set({ hush: false });
+    };
+  }, [enabled, playing, set]);
 
   // One hint per state, so you know whether the display is listening.
   const status = useDisplay((s) => s.wake);

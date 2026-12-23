@@ -13,15 +13,18 @@ import { cn } from "@/lib/utils";
 
 import { Ambient } from "./Ambient";
 import { AssistantOverlay, TalkButton, WakeWord } from "./Assistant";
+import { useAutoUpdate } from "./autoUpdate";
 import { Background } from "./Background";
 import { BrowserPlayer, localPlayback, offerResume, playerBus, type PlayerCommand } from "./BrowserPlayer";
 import { nowPlaying, useMediaControl } from "./media";
 import { MusicPlayer } from "./MusicPlayer";
 import { Pairing } from "./Pairing";
 import { SearchScreen } from "./Search";
+import { TimersOverlay } from "./TimersOverlay";
 import { WeatherScreen } from "./WeatherScreen";
 
 export function DisplayApp() {
+  useAutoUpdate();
   const [token, setToken] = useState(() => {
     const fromUrl = new URLSearchParams(location.search).get("token");
     if (fromUrl) {
@@ -48,7 +51,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
 
   // ---------------------------------------------------------------- realtime
   useEffect(() => {
-    const { set, notify, navigate } = useDisplay.getState();
+    const { set, navigate } = useDisplay.getState();
     const sock = new RealtimeSocket(
       () => wsUrl("/ws/display", tokens.display() ?? ""),
       (msg) => {
@@ -73,12 +76,17 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
             set({ assistant: msg.assistant, sleeping: false });
             break;
           case "timers":
-            set({ timers: msg.timers });
+            set({ timers: msg.timers, ...(msg.added ? { timerAdded: msg.added } : {}) });
             break;
           case "timer_done":
-            notify(`${t(useDisplay.getState().settings?.general.language, "timerDone")}${msg.timer.label ? `: ${msg.timer.label}` : ""}`);
-            if (!useDisplay.getState().media?.agent_online) chime();
-            set({ sleeping: false });
+            // Rings on screen (TimersOverlay) until stopped by a tap, by voice or after two minutes.
+            set({ sleeping: false, ringing: msg.timer });
+            break;
+          case "timer_screen":
+            set({ timerFull: !!msg.full, ...(msg.full ? { sleeping: false } : {}) });
+            break;
+          case "alarm_stop":
+            set({ ringing: null });
             break;
           case "levels": {
             const levels = { ...useDisplay.getState().levels };
@@ -92,7 +100,8 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
             set({ micMuted: !!msg.muted });
             break;
           case "navigate":
-            navigate(msg.screen === "music" ? "auto" : msg.screen);
+            if (msg.screen === "timers") set({ timerFull: true, sleeping: false });
+            else navigate(msg.screen === "music" ? "auto" : msg.screen);
             break;
           case "display":
             set({ sleeping: !!msg.sleep });
@@ -280,6 +289,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
         </motion.div>
       )}
 
+      <TimersOverlay lang={lang} corner={view !== "ambient"} />
       <WakeWord lang={lang} send={send} />
       <AssistantOverlay lang={lang} />
       <Toast />
@@ -335,22 +345,3 @@ function Toast() {
 }
 
 /** Timer alarm for displays without an agent speaker. */
-function chime() {
-  try {
-    const ctx = new AudioContext();
-    [0, 0.45, 0.9].forEach((offset) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.frequency.value = 988;
-      g.gain.setValueAtTime(0, ctx.currentTime + offset);
-      g.gain.linearRampToValueAtTime(0.25, ctx.currentTime + offset + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.35);
-      o.connect(g).connect(ctx.destination);
-      o.start(ctx.currentTime + offset);
-      o.stop(ctx.currentTime + offset + 0.4);
-    });
-    setTimeout(() => ctx.close(), 2000);
-  } catch {
-    /* audio not allowed yet */
-  }
-}

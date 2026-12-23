@@ -175,6 +175,7 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
   const notify = useDisplay((s) => s.notify);
   const assistant = useDisplay((s) => s.assistant.state);
   const talk = useDisplay((s) => s.talk);
+  const hush = useDisplay((s) => s.hush);
   const audioSettings = useDisplay((s) => s.settings?.audio);
   const lang = useDisplay((s) => s.settings?.general.language);
   const screen = useDisplay((s) => s.screen);
@@ -764,6 +765,7 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
       if (talk === "listening") next = "mute";
       else if (talk !== "off") next = canSetVolume() || pcmActive ? "duck" : "mute";
       else if (assistant === "listening" || assistant === "speaking") next = "duck"; // another source (device agent)
+      else if (hush && canSetVolume()) next = "duck"; // someone spoke up over the music
     }
     if (next === quiet.current) return;
     const unmuted = quiet.current === "mute";
@@ -776,7 +778,7 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
       if (el && want.current && el.paused && !el.ended) start(el);
     }, 400);
     return () => clearTimeout(id);
-  }, [talk, assistant, audioSettings?.ducking_enabled, applyVolume, element, start, pcmActive]);
+  }, [talk, assistant, hush, audioSettings?.ducking_enabled, applyVolume, element, start, pcmActive]);
 
   // ------------------------------------------------------------------ element events
   const onPlaying = (e: SyntheticEvent<HTMLMediaElement>) => {

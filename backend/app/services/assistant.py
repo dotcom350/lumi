@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ..config import Config
-from . import chatgpt, codex, gemini, meta_ai, nvidia, openai_compat, openrouter
+from . import chatgpt, codex, gemini, localtime, meta_ai, nvidia, openai_compat, openrouter
 from .calendar import CalendarService
 from .hub import Hub
 from .media import MediaError, MediaService
@@ -161,8 +161,49 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "cancel_timer",
-            "description": "Cancel timers. Cancels all timers on this device when no label is given.",
-            "parameters": {"type": "object", "properties": {"label": {"type": "string"}}},
+            "description": "Cancel timers and/or alarms. Cancels all of them on this device when no label (and no kind) is given.",
+            "parameters": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["timer", "alarm", "any"], "description": "Only timers or only alarms; default any"}, "label": {"type": "string"}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_alarm",
+            "description": "Set an alarm that rings on the display at a time of day (local time), e.g. 'despiértame a las 7', 'alarma a las 6:30 de la tarde', 'alarma el viernes a las 8'. For 'in 10 minutes' use set_timer instead.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "time": {"type": "string", "description": "24-hour local time HH:MM, e.g. '07:00' or '18:30'"},
+                    "date": {"type": "string", "description": "YYYY-MM-DD, only for a day other than the next occurrence of that time (up to a week ahead)"},
+                    "label": {"type": "string", "description": "What it's for, e.g. 'gimnasio'"},
+                },
+                "required": ["time"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_timers",
+            "description": "The running timers and the alarms that are set, with the time left or the time they ring.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "show_timers",
+            "description": "Show the timers and alarms full screen with big numbers (full_screen=true), or close that view "
+                           "(false). After setting a timer or alarm, ask whether to leave it full screen and call this if they say yes.",
+            "parameters": {"type": "object", "properties": {"full_screen": {"type": "boolean"}}, "required": ["full_screen"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "stop_alarm",
+            "description": "Silence an alarm or timer that is ringing right now ('para la alarma', 'apágala', 'ya').",
+            "parameters": {"type": "object", "properties": {}},
         },
     },
     {
@@ -336,6 +377,10 @@ class Assistant:
             "get_weather": self._t_weather,
             "get_time": self._t_time,
             "run_skill": self._t_run_skill,
+            "set_alarm": self._t_set_alarm,
+            "list_timers": self._t_list_timers,
+            "stop_alarm": self._t_stop_alarm,
+            "show_timers": self._t_show_timers,
             "set_timer": self._t_set_timer,
             "cancel_timer": self._t_cancel_timer,
             "show_screen": self._t_show_screen,
@@ -519,6 +564,7 @@ class Assistant:
                         follow_up: bool = False) -> str | None:
         """The reply, or None when a follow-up turn wasn't addressed to the assistant."""
         settings = await self.store.get()
+        await localtime.zone(settings, self.weather)  # so "today" in the prompt is the house's
         history = self._history.setdefault(device_id, [])[-6:]
         system = self._system_prompt(settings, language)
         if follow_up:
@@ -576,7 +622,9 @@ class Assistant:
         return (
             f"Your name is {name}.\n{soul}\n\n"
             f"You are {name}, a voice assistant on a smart display at home, in a spoken back-and-forth conversation. "
-            f"Answer in {lang} (the language the user speaks; if their message is clearly in the other of English or Spanish, use that one), "
+            "Always answer in the language the user just spoke to you, whatever it is (Spanish, English, French, Portuguese…), "
+            f"and switch whenever they switch; use {lang} only when you can't tell. "
+            "Skill texts are the exception: read those in their own language, as the skill says. Answer "
             f"in {brevity}, plain spoken text with no markdown, lists or emoji. "
             + (f"Address the user as “{title}” (in English use the equivalent, e.g. “sir”). " if title else "")
             + "Use the tools for any action (music, video, volume, timers, screens, weather, time, "
@@ -588,7 +636,9 @@ class Assistant:
             "Never claim you did something unless a tool returned ok=true; if a tool returns an error, explain it briefly. "
             f"Today is {_today(settings)}. "
             f"The default music provider is {settings.media.default_music_provider}. "
-            "Convert spoken durations to seconds for timers."
+            "Convert spoken durations to seconds for timers. "
+            "After setting a timer or an alarm, confirm it and always end by asking whether to leave it full screen "
+            "(e.g. “¿Lo dejo en pantalla completa?”); if they say yes, call show_timers with full_screen=true."
         )
 
     async def run_tool(self, device_id: str, name: str, args: dict[str, Any], language: str) -> dict[str, Any]:
@@ -691,24 +741,83 @@ class Assistant:
     async def _t_run_skill(self, device_id: str, name: str, input: str | None = None, language: str = "en") -> dict[str, Any]:  # noqa: A002
         if not self.skills:
             return {"ok": False, "error": "Skills are not available"}
-        result = await self.skills.run(name, input or "", language)
+        settings = await self.store.get()
+        now = await localtime.now(settings, self.weather)
+        result = await self.skills.run(name, input or "", language, now=now, clock=settings.general.clock_format)
         log.info("skill %r on %s -> %s", name, device_id, str(result.get("result"))[:200])
         return result
 
     async def _t_time(self, device_id: str, language: str = "en") -> dict[str, Any]:
-        s = (await self.store.get()).general
-        tz = ZoneInfo(s.timezone) if s.timezone else None
-        now = dt.datetime.now(tz) if tz else dt.datetime.now().astimezone()
-        return {"iso": now.isoformat(timespec="minutes"), "weekday": now.strftime("%A"), "clock_format": s.clock_format}
+        settings = await self.store.get()
+        now = await localtime.now(settings, self.weather)
+        lang = "es" if language == "es" else "en"
+        return {"time": localtime.time_text(now, settings.general.clock_format), "date": localtime.date_text(now, lang),
+                "iso": now.isoformat(timespec="minutes"), "timezone": str(now.tzinfo), "clock_format": settings.general.clock_format}
+
+    async def _t_set_alarm(self, device_id: str, time: str, date: str | None = None, label: str = "",  # noqa: A002
+                           language: str = "en") -> dict[str, Any]:
+        settings = await self.store.get()
+        now = await localtime.now(settings, self.weather)
+        m = re.match(r"^\s*(\d{1,2})[:.h]?(\d{2})?\s*$", str(time))
+        if not m or int(m.group(1)) > 23 or int(m.group(2) or 0) > 59:
+            return {"ok": False, "error": f"Not a time of day: {time} (use HH:MM, 24-hour)"}
+        hour, minute = int(m.group(1)), int(m.group(2) or 0)
+        day = now.date()
+        if date:
+            try:
+                day = dt.date.fromisoformat(date)
+            except ValueError:
+                return {"ok": False, "error": f"Not a date: {date} (use YYYY-MM-DD)"}
+        at = now.replace(year=day.year, month=day.month, day=day.day, hour=hour, minute=minute, second=0, microsecond=0)
+        if at <= now:
+            if date:
+                return {"ok": False, "error": "That time has already passed"}
+            at += dt.timedelta(days=1)
+        alarm = await self.timers.create(device_id, (at - now).total_seconds(), label or "", kind="alarm")
+        await self.hub.to_displays(device_id, {"type": "timers", "timers": await self.timers.list(device_id), "added": alarm["id"]})
+        lang = "es" if language == "es" else "en"
+        return {"alarm_id": alarm["id"], "rings_at": localtime.time_text(at, settings.general.clock_format),
+                "day": localtime.date_text(at, lang), "in_hours": round((at - now).total_seconds() / 3600, 1),
+                "then_ask": "whether to leave it full screen (call show_timers if yes)"}
+
+    async def _t_list_timers(self, device_id: str, language: str = "en") -> dict[str, Any]:
+        settings = await self.store.get()
+        tz = await localtime.zone(settings, self.weather)
+        lang = "es" if language == "es" else "en"
+        out = []
+        for t in await self.timers.list(device_id):
+            left = max(0, round(t["ends_at"] - time.time()))
+            item = {"kind": t.get("kind") or "timer", "label": t["label"]}
+            if item["kind"] == "alarm":
+                at = dt.datetime.fromtimestamp(t["ends_at"], tz)
+                item.update(rings_at=localtime.time_text(at, settings.general.clock_format), day=localtime.date_text(at, lang))
+            else:
+                item.update(minutes_left=left // 60, seconds_left=left % 60)
+            out.append(item)
+        return {"items": out} if out else {"items": [], "note": "No timers or alarms are set"}
+
+    async def _t_show_timers(self, device_id: str, full_screen: bool = True, language: str = "en") -> dict[str, Any]:
+        sent = await self.hub.to_displays(device_id, {"type": "timer_screen", "full": bool(full_screen)})
+        if not sent:
+            raise MediaError("No display is connected")
+        return {"full_screen": bool(full_screen)}
+
+    async def _t_stop_alarm(self, device_id: str, language: str = "en") -> dict[str, Any]:
+        await self.hub.to_displays(device_id, {"type": "alarm_stop"})
+        return {"stopped": True}
 
     async def _t_set_timer(self, device_id: str, seconds: int, label: str = "", language: str = "en") -> dict[str, Any]:
         timer = await self.timers.create(device_id, float(seconds), label or "")
-        await self.hub.to_displays(device_id, {"type": "timers", "timers": await self.timers.list(device_id)})
-        return {"timer_id": timer["id"], "seconds": seconds}
+        # "added": the display shows the new timer big for a moment, then keeps it in a corner.
+        await self.hub.to_displays(device_id, {"type": "timers", "timers": await self.timers.list(device_id), "added": timer["id"]})
+        return {"timer_id": timer["id"], "seconds": seconds, "on_screen": "shown big for a moment, then in a corner",
+                "then_ask": "whether to leave it full screen (call show_timers if yes)"}
 
-    async def _t_cancel_timer(self, device_id: str, label: str | None = None, language: str = "en") -> dict[str, Any]:
+    async def _t_cancel_timer(self, device_id: str, label: str | None = None, kind: str | None = None,
+                              language: str = "en") -> dict[str, Any]:
         timers = await self.timers.list(device_id)
-        targets = [t for t in timers if not label or label.lower() in t["label"].lower()]
+        targets = [t for t in timers if (not label or label.lower() in t["label"].lower())
+                   and (kind not in ("timer", "alarm") or (t.get("kind") or "timer") == kind)]
         for t in targets:
             await self.timers.cancel(t["id"])
         await self.hub.to_displays(device_id, {"type": "timers", "timers": await self.timers.list(device_id)})
@@ -865,12 +974,9 @@ _EN_WORDS = frozenset(
 
 def _today(settings: Any) -> str:
     """Weekday and date where the display is (for "tomorrow", "this weekend"…)."""
-    tz = settings.general.timezone
-    try:
-        now = dt.datetime.now(ZoneInfo(tz)) if tz else dt.datetime.now().astimezone()
-    except Exception:  # noqa: BLE001 - unknown time zone
-        now = dt.datetime.now().astimezone()
-    return now.strftime("%A, %Y-%m-%d")
+    tz = localtime.cached_zone(settings)
+    now = dt.datetime.now(tz) if tz else dt.datetime.now().astimezone()
+    return now.strftime("%A, %Y-%m-%d, %H:%M") + (f" ({tz})" if tz else "")
 
 
 def _guess_language(text: str, default: str) -> str:
@@ -934,7 +1040,7 @@ def _quick_reply(done: list[dict[str, Any]], language: str, title: str) -> str |
     if len(done) != 1 or not (done[0].get("result") or {}).get("ok"):
         return None
     name, args, out = done[0]["tool"], done[0].get("args") or {}, done[0]["result"]
-    phrase = ""
+    phrase = ask = ""
     if name == "set_volume" and isinstance(out.get("volume"), int):
         phrase = _t(language, f"Volume at {out['volume']} percent", f"Volumen al {out['volume']} por ciento")
     elif name == "media_control" and args.get("action") in _CONTROL_SAID:
@@ -948,6 +1054,7 @@ def _quick_reply(done: list[dict[str, Any]], language: str, title: str) -> str |
     elif name == "set_timer" and not args.get("label"):  # a named timer ("pasta") reads better from the model
         said = _duration(out.get("seconds"), language)
         phrase = _t(language, f"Timer set for {said}", f"Temporizador de {said} en marcha") if said else ""
+        ask = _t(language, "Want it full screen?", "¿Lo dejo en pantalla completa?")
     elif name == "show_screen":
         phrase = _t(language, "Done", "Listo")
     elif name == "save_favorite" and out.get("saved"):
@@ -975,7 +1082,8 @@ def _quick_reply(done: list[dict[str, Any]], language: str, title: str) -> str |
     if not phrase:
         return None
     addr = _address(title, language)
-    return f"{phrase}, {addr}." if addr else f"{phrase}."
+    said = f"{phrase}, {addr}." if addr else f"{phrase}."
+    return f"{said} {ask}" if ask else said
 
 
 def _strip_markup(text: str) -> str:
