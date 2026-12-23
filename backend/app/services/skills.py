@@ -205,7 +205,7 @@ class SkillStore:
     async def delete(self, skill_id: str) -> None:
         await self.db.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
 
-    async def run(self, name: str, user_input: str = "") -> dict[str, Any]:
+    async def run(self, name: str, user_input: str = "", language: str = "es") -> dict[str, Any]:
         """What the assistant gets: the mapped fields (or the raw answer when nothing is mapped)."""
         skill = await self.by_name(name)
         if not skill or not skill.enabled:
@@ -217,6 +217,13 @@ class SkillStore:
         else:
             text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
             out["result"] = text[:RAW_LIMIT]
+        # Instructions may be written in any language: they say how to read it, not which language
+        # to use. Text is read in the language it is written in, never translated.
+        out["reading_rules"] = ("This is a reading, so the usual rule to answer briefly does NOT apply: read every field "
+                                "completely, in order, word for word, from the first word to the last. Read it in the language it "
+                                "is written in (Spanish text in Spanish, with Spanish pronunciation; English text in English); "
+                                "don't translate, summarize, shorten or skip anything unless the skill's instructions say so. "
+                                "Expand abbreviations as they would be read aloud.")
         if skill.instructions:
             out["how_to_say_it"] = skill.instructions
         return out

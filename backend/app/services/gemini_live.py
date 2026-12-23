@@ -35,7 +35,8 @@ OUT_RATE = 24000
 MAX_SESSION_S = 15 * 60
 LIVE_NOTE = (
     " This is a live spoken conversation: you hear the user directly and answer out loud. "
-    "Talk naturally, like a person on a call: short, warm and to the point. "
+    "Talk naturally, like a person on a call: short, warm and to the point "
+    "(except when reading out a skill's text: then read all of it, as its reading_rules say). "
     "Before a tool call that takes a moment, you may say a couple of words (e.g. \"Un momento\"). "
     "If the user interrupts you, stop and listen. "
     "The user may pause in the middle of a sentence to think: if what you heard sounds unfinished, "

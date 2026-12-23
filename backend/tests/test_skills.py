@@ -82,6 +82,8 @@ def test_assistant_runs_a_skill_and_reads_the_mapped_fields(client, admin, devic
     result = r.json()["actions"][0]["result"]
     assert result["ok"] is True and result["result"] == {"Título": "Lluvia en Miami", "Fecha": "2026-12-22"}
     assert result["how_to_say_it"] == "Lee el título y luego la fecha."
+    rules = result["reading_rules"]
+    assert "language they are written in" in rules and "don't translate" in rules and "completely" in rules
     assert r.json()["reply"] == "Lluvia en Miami, del 22 de diciembre."
 
 

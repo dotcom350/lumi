@@ -20,6 +20,8 @@ const QUESTION_IDLE_MS = 15000; // …longer when the reply asked something
 const THINKING_AFTER_MS = 450; // you stopped talking this long ago and no answer yet: it's thinking
 const NO_ANSWER_MS = 6000; // Gemini took the sound for noise, not a request: back to listening
 const CONNECT_MS = 6000;
+const ECHO_TAIL_MS = 350; // the room still rings with Lumi's voice a moment after it stops
+const BARGE_IN_MARGIN = 0.15; // ~9 dB over the echo: someone is talking over Lumi
 const PLAY_TOOLS = new Set(["play_music", "play_playlist", "play_youtube", "play_radio", "media_control"]);
 
 type ServerMsg =
@@ -58,6 +60,10 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
   let talking = false;
   let lastVoice = 0;
   let onVoiceStart = () => {};
+  let echoUntil = 0;
+  let echoLevel = -1;
+  let loudRun = 0;
+  let bargeIn = false;
 
   // Microphone first: what you say while the session opens is buffered, then sent.
   const stopMic = voiceListener.tap((pcm, lvl) => {
@@ -74,7 +80,26 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
       quiet.push(lvl);
       if (quiet.length > 40) quiet.shift();
     }
-    const bytes = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer;
+    // Echo guard: while (and just after) Lumi speaks, the microphone also hears Lumi. Its own
+    // words must not reach Gemini as if you had said them; you talking over it (clearly louder
+    // than the echo) still does, so it can be interrupted.
+    const now = performance.now();
+    if (playing) echoUntil = now + ECHO_TAIL_MS;
+    let pass = true;
+    if (now < echoUntil && !bargeIn) {
+      echoLevel = echoLevel < 0 ? lvl : echoLevel * 0.9 + lvl * 0.1;
+      loudRun = lvl > echoLevel + BARGE_IN_MARGIN ? loudRun + 1 : 0;
+      if (loudRun >= 3) bargeIn = true; // ~0.25 s well above the echo: it's you
+      else pass = false;
+    }
+    if (!playing && now >= echoUntil) {
+      bargeIn = false;
+      echoLevel = -1;
+      loudRun = 0;
+    }
+    const bytes = pass
+      ? (pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer)
+      : new ArrayBuffer(pcm.byteLength); // silence keeps the stream's timing
     if (ready && sock?.readyState === WebSocket.OPEN) sock.send(bytes);
     else if (!ready) queued.push(bytes);
   }, opts.prerollMs ?? 0);
@@ -191,6 +216,7 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
         break;
       case "interrupted":
         out.flush(); // you talked over the reply: stop it and listen
+        echoUntil = 0; // no more echo: everything you say goes through
         set({ talk: "listening" });
         break;
       case "action":

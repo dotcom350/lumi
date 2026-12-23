@@ -691,7 +691,7 @@ class Assistant:
     async def _t_run_skill(self, device_id: str, name: str, input: str | None = None, language: str = "en") -> dict[str, Any]:  # noqa: A002
         if not self.skills:
             return {"ok": False, "error": "Skills are not available"}
-        result = await self.skills.run(name, input or "")
+        result = await self.skills.run(name, input or "", language)
         log.info("skill %r on %s -> %s", name, device_id, str(result.get("result"))[:200])
         return result
 

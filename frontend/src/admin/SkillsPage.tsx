@@ -1,4 +1,4 @@
-import { Check, Loader2, Play, Plus, Trash2, X } from "lucide-react";
+import { ArrowRight, Check, Loader2, Play, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,13 @@ interface TestResult {
   data?: unknown;
   paths?: { path: string; sample: unknown }[];
   mapped?: Record<string, unknown> | null;
+}
+
+/** "data.items.0.texto_biblico" -> "Texto biblico": a readable default name for a field. */
+function humanize(path: string): string {
+  const key = path.split(".").filter((p) => !/^\d+$/.test(p) && p !== "*").pop() ?? path;
+  const words = key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 const EMPTY: Skill = { name: "", description: "", url: "https://", method: "GET", headers: {}, body: "", fields: [], instructions: "", enabled: true };
@@ -145,7 +152,7 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
 
   const mapped = new Set(s.fields.map((f) => f.path));
   const toggleField = (path: string) =>
-    set({ fields: mapped.has(path) ? s.fields.filter((f) => f.path !== path) : [...s.fields, { path, label: path.split(".").filter((p) => !/^\d+$/.test(p)).pop() ?? path }] });
+    set({ fields: mapped.has(path) ? s.fields.filter((f) => f.path !== path) : [...s.fields, { path, label: humanize(path) }] });
 
   return (
     <Page
@@ -249,19 +256,53 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
               <pre className="max-h-60 overflow-auto rounded-xl border p-3 text-xs">{typeof test.data === "string" ? test.data : JSON.stringify(test.data, null, 2)}</pre>
             )}
             {test.mapped && (
-              <div className="text-sm">
-                The assistant gets: <code className="text-xs">{JSON.stringify(test.mapped)}</code>
+              <div className="space-y-1 rounded-xl border p-3 text-sm">
+                <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">The assistant gets</div>
+                {Object.entries(test.mapped).map(([k, v]) => (
+                  <div key={k} className="flex gap-2">
+                    <span className="shrink-0 font-medium">{k}:</span>
+                    <span className="line-clamp-2 text-muted-foreground">{v == null ? "(empty)" : String(typeof v === "object" ? JSON.stringify(v) : v)}</span>
+                  </div>
+                ))}
               </div>
             )}
           </div>
         )}
       </Group>
 
-      <Group title="Fields to read" footer="Paths use dots and list positions (data.items.0.title); * takes every item of a list (data.items.*.title).">
+      <Group
+        title="Fields to read"
+        footer="Left: where the value is in the JSON (code; dots and list positions like data.items.0.title, * for every item). Right: the name the assistant knows it by."
+      >
+        {s.fields.length > 0 && (
+          <div className="grid grid-cols-[1fr_auto_1fr_2.5rem] items-center gap-2 border-b px-5 pb-2 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <span>JSON field (code)</span>
+            <span />
+            <span>Name</span>
+            <span />
+          </div>
+        )}
         {s.fields.map((f, i) => (
-          <div key={i} className="flex items-center gap-2 border-b px-5 py-3 last:border-b-0">
-            <Input value={f.path} onChange={(e) => set({ fields: s.fields.map((x, j) => (j === i ? { ...x, path: e.target.value } : x)) })} aria-label="JSON path" />
-            <Input value={f.label} placeholder="Name (e.g. Título)" onChange={(e) => set({ fields: s.fields.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} aria-label="Field name" />
+          <div key={i} className="grid grid-cols-[1fr_auto_1fr_2.5rem] items-center gap-2 border-b px-5 py-3 last:border-b-0">
+            <div className="flex items-center gap-2 rounded-xl border border-dashed bg-black/30 px-3">
+              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{"{ }"}</span>
+              <input
+                className="h-10 w-full bg-transparent font-mono text-xs text-sky-300 outline-none"
+                value={f.path}
+                placeholder="data.items.0.title"
+                onChange={(e) => set({ fields: s.fields.map((x, j) => (j === i ? { ...x, path: e.target.value } : x)) })}
+                aria-label="JSON field path"
+                spellCheck={false}
+              />
+            </div>
+            <ArrowRight className="h-4 w-4 text-muted-foreground" aria-hidden />
+            <Input
+              value={f.label}
+              placeholder="e.g. Título"
+              className="font-medium"
+              onChange={(e) => set({ fields: s.fields.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })}
+              aria-label="Field name"
+            />
             <Button variant="ghost" size="icon" onClick={() => set({ fields: s.fields.filter((_, j) => j !== i) })} aria-label="Remove field">
               <X className="h-4 w-4" />
             </Button>
