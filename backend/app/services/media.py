@@ -49,7 +49,11 @@ class MediaService:
 
     # ------------------------------------------------------------------ play
     async def play(self, device_id: str, provider: str, *, uri: str | None = None, query: str | None = None,
-                   kind: str | None = None, meta: dict[str, Any] | None = None, shuffle: bool | None = None) -> dict[str, Any]:
+                   kind: str | None = None, meta: dict[str, Any] | None = None, shuffle: bool | None = None,
+                   variety: bool = False) -> dict[str, Any]:
+        """`variety`: a mood or genre ("relaxing music"), not a specific item: pick a different one each
+        time among the best matches, avoiding what played recently, instead of always the first."""
+        self._variety = variety
         result, played_uri, info = await self._play(device_id, provider, uri, query, kind, dict(meta or {}), shuffle)
         await self._remember(provider, played_uri, info)
         return result
@@ -91,6 +95,21 @@ class MediaService:
         await self._remember(head["provider"], head["uri"], head)
         return {"provider": head["provider"], "count": len(browser), "title": head.get("title"), **{k: v for k, v in result.items() if k == "mode"}}
 
+    _variety = False
+
+    async def _pick(self, provider: str, results: list[dict[str, Any]], key: str) -> dict[str, Any]:
+        """The first (best) match, or with variety a random one of the best not played lately."""
+        if not self._variety or len(results) < 2:
+            return results[0]
+        recent: set[str] = set()
+        if self.history:
+            try:
+                recent = {r.get("uri") for r in await self.history.recent(provider, 40)}
+            except Exception:  # noqa: BLE001 - history is a nicety
+                pass
+        fresh = [r for r in results if r.get(key) not in recent] or results
+        return random.choice(fresh[:10])
+
     async def _remember(self, provider: str, uri: str | None, info: dict[str, Any]) -> None:
         """Add to the recently-played history; never breaks playback."""
         if not self.history or not uri:
@@ -112,26 +131,28 @@ class MediaService:
             if not uri:
                 if not query:
                     raise MediaError("What should I search on YouTube?")
-                results = await self.youtube.search(query, limit=5, music=kind == "music")
+                results = await self.youtube.search(query, limit=12 if self._variety else 5, music=kind == "music")
                 if not results:
                     raise MediaError(f"No YouTube results for {query}")
-                meta = results[0]
+                meta = await self._pick("youtube", results, "id")
                 uri = meta["id"]
             return await self._play_youtube(device_id, uri, meta), uri, {**meta, "kind": "video"}
         if provider == "radio":
             if not uri:
-                results = await self.radio.search(query or "", limit=5)
+                results = await self.radio.search(query or "", limit=15 if self._variety else 5)
                 if not results:
                     raise MediaError(f"I couldn't find a radio station called {query}")
-                meta, uri = results[0], results[0]["uri"]
+                meta = await self._pick("radio", results, "uri")
+                uri = meta["uri"]
             return await self._play_browser(device_id, "radio", uri, meta), uri, {**meta, "kind": "station"}
         if provider == "local":
             if not uri:
                 results = await self.local.search(query or "", limit=50)
                 if not results:
                     raise MediaError(f"Nothing in the local library matches {query}")
-                meta, uri = results[0], results[0]["id"]
-                queue = results
+                meta = await self._pick("local", results, "id")
+                uri = meta["id"]
+                queue = results[results.index(meta):] + results[:results.index(meta)]
             else:
                 row = await self.local.get(uri)
                 if not row:

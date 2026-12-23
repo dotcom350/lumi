@@ -25,7 +25,7 @@ export interface Recording {
 }
 
 const FRAME_MS = 80;
-const RECENT_FRAMES = 13; // ~1 s kept for pre-roll
+const RECENT_FRAMES = 60; // ~4.8 s kept for pre-roll (a request said with the name, confirming a wake word)
 const FLOOR_FRAMES = 38; // ~3 s of levels for the background noise estimate
 const GESTURES = ["pointerdown", "touchend", "keydown"] as const;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -46,6 +46,8 @@ export class VoiceListener {
   status: WakeStatus = "off";
   detail = "";
   onWake: ((word: WakeWordId, score: number) => void) | null = null;
+  /** Wake by name: a short burst of speech (≤3.5 s) to check for the name, as WAV. */
+  onPhrase: ((wav: Blob, ms: number) => void) | null = null;
   /** Diagnostics for the server log (status changes, detections, near misses, speed). */
   onReport: ((event: Record<string, unknown>) => void) | null = null;
 
@@ -65,6 +67,10 @@ export class VoiceListener {
   private gesture: (() => void) | null = null;
   private subscribers = new Set<(s: WakeStatus) => void>();
   private opening: Promise<void> | null = null;
+  private spotting = false;
+  private spot: { frames: Int16Array[]; loudRun: number; speechMs: number; silentMs: number; active: boolean } = {
+    frames: [], loudRun: 0, speechMs: 0, silentMs: 0, active: false,
+  };
 
   constructor() {
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => this.onVisible());
@@ -116,7 +122,17 @@ export class VoiceListener {
 
   configure(cfg: WakeConfig): void {
     this.cfg = { words: supportedWakeWords(cfg.words), threshold: cfg.threshold };
-    if (!this.worker) return;
+    if (!this.cfg.words.length && this.worker) {
+      // Only a wake name: no wake word models needed.
+      this.worker.terminate();
+      this.worker = null;
+      this.workerReady = false;
+      this.loaded = "";
+    }
+    if (!this.worker) {
+      if (this.stream && this.cfg.words.length) this.initWorker();
+      return;
+    }
     const key = this.cfg.words.join(",");
     if (key !== this.loaded) this.initWorker();
     else this.post({ type: "threshold", threshold: this.cfg.threshold });
@@ -126,6 +142,17 @@ export class VoiceListener {
   setDetecting(on: boolean): void {
     if (on && !this.detecting) this.post({ type: "reset" });
     this.detecting = on;
+  }
+
+  /** Spot short phrases for wake-by-name (works without the wake word models, too). */
+  setPhraseSpotting(on: boolean): void {
+    this.spotting = on;
+    this.spot = { frames: [], loudRun: 0, speechMs: 0, silentMs: 0, active: false };
+  }
+
+  /** The last `ms` of microphone audio as WAV (to confirm a wake word). */
+  recentWav(ms: number): Blob {
+    return encodeWav(this.recent.slice(-Math.round(ms / FRAME_MS)));
   }
 
   /**
@@ -182,8 +209,37 @@ export class VoiceListener {
     this.sink = sink;
     this.endRecording = finish;
     // If audio stops arriving (context interrupted), do not hang the assistant.
-    const watchdog = setTimeout(finish, (opts.endpoint?.maxMs ?? 9000) + 3000);
+    const watchdog = setTimeout(finish, (opts.endpoint?.maxMs ?? 20000) + 3000);
     return { done, stop: finish };
+  }
+
+  /**
+   * Hand every microphone frame (16 kHz, 80 ms) to `onFrame` until the returned function is
+   * called: for a live conversation, where the far end decides when you stopped talking.
+   * `prerollMs` sends the last moments before the call too (the command right after the wake word).
+   */
+  tap(onFrame: (pcm: Int16Array, lvl: number) => void, prerollMs = 0): () => void {
+    for (const pcm of prerollMs ? this.recent.slice(-Math.round(prerollMs / FRAME_MS)) : []) onFrame(pcm, level(pcm));
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (this.sink === sink) {
+        this.sink = null;
+        this.endRecording = null;
+      }
+      this.post({ type: "reset" });
+    };
+    const sink = (pcm: Int16Array, lvl: number) => onFrame(pcm, lvl);
+    this.endRecording?.();
+    this.sink = sink;
+    this.endRecording = stop;
+    return stop;
+  }
+
+  /** The running audio context, for streamed playback (null when the microphone isn't open). */
+  get audioContext(): AudioContext | null {
+    return this.ctx && this.ctx.state === "running" ? this.ctx : null;
   }
 
   /**
@@ -321,7 +377,39 @@ export class VoiceListener {
       if (this.levels.length > FLOOR_FRAMES) this.levels.shift();
     }
     if (this.sink) this.sink(pcm, lvl);
-    else if (this.detecting && this.workerReady) this.post({ type: "frame", pcm });
+    else {
+      if (this.detecting && this.workerReady) this.post({ type: "frame", pcm });
+      if (this.detecting && this.spotting) this.spotPhrase(pcm, lvl);
+    }
+  }
+
+  /** Energy VAD: a burst of speech, then 0.4 s of quiet (or 3.5 s at most) -> onPhrase. */
+  private spotPhrase(pcm: Int16Array, lvl: number): void {
+    const sp = this.spot;
+    const floor = this.levels.length > 5 ? noiseFloor(this.levels) : 0.2;
+    if (!sp.active) {
+      sp.loudRun = lvl > floor + 0.12 ? sp.loudRun + FRAME_MS : 0;
+      if (sp.loudRun >= 160) {
+        sp.active = true;
+        sp.frames = this.recent.slice(-6); // the start of the word, before it was loud enough
+        sp.speechMs = sp.loudRun;
+        sp.silentMs = 0;
+      }
+      return;
+    }
+    sp.frames.push(pcm);
+    if (lvl > floor + 0.07) {
+      sp.speechMs += FRAME_MS;
+      sp.silentMs = 0;
+    } else sp.silentMs += FRAME_MS;
+    const ms = sp.frames.length * FRAME_MS;
+    if (sp.silentMs >= 400 || ms >= 3500) {
+      const frames = sp.frames;
+      const speech = sp.speechMs;
+      this.spot = { frames: [], loudRun: 0, speechMs: 0, silentMs: 0, active: false };
+      // A click or a key is shorter than any name; a long stretch is talk, TV or music.
+      if (speech >= 240) this.onPhrase?.(encodeWav(frames), frames.length * FRAME_MS);
+    }
   }
 
   private async ensureRunning(): Promise<void> {
@@ -337,7 +425,7 @@ export class VoiceListener {
     if (this.ctx !== ctx) return;
     if (ctx.state === "running") {
       this.disarmGesture();
-      this.setStatus(this.workerReady ? "listening" : "starting");
+      this.setStatus(this.workerReady || !this.cfg?.words.length ? "listening" : "starting");
     } else {
       this.setStatus("needs-tap");
       this.armGesture();

@@ -456,9 +456,15 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
             e.target.setVolume(volume.current);
             e.target.playVideo();
             // Autoplay refused (no tap yet): the player just sits there.
-            window.setTimeout(() => {
+            // A slow load looks the same at first: try once more before asking for a tap.
+            const stuck = () => {
               const st = yt.current?.getPlayerState?.();
-              if (cur.current?.uri === id && want.current && (st === -1 || st === YT.PlayerState.CUED)) setNeedsTap(true);
+              return cur.current?.uri === id && want.current && (st === -1 || st === YT.PlayerState.CUED);
+            };
+            window.setTimeout(() => {
+              if (!stuck()) return;
+              yt.current?.playVideo();
+              window.setTimeout(() => stuck() && setNeedsTap(true), 2500);
             }, 2500);
           },
           onStateChange: (e) => {

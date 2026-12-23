@@ -1,6 +1,6 @@
 """Google Gemini API (cloud, optional), called directly with an AI Studio API key.
 
-- Language models: OpenAI-compatible ``/v1beta/openai`` (function calling).
+- Language models: native ``generateContent`` with thinking (reasoning) and function calling.
 - Speech recognition: a fast Flash-Lite model transcribes the clip (``generateContent`` with inline audio).
 - Speech: Gemini TTS models with the prebuilt voices; replies come back as 24 kHz WAV.
 """
@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from typing import Any
 
 import httpx
@@ -97,6 +98,103 @@ def chat_models(models: list[dict[str, Any]]) -> list[str]:
 def tts_models(models: list[dict[str, Any]]) -> list[str]:
     found = [m["id"] for m in models if "tts" in m["id"]]
     return sorted(found, key=lambda i: (i not in TTS_MODELS, TTS_MODELS.index(i) if i in TTS_MODELS else 0, i))
+
+
+_BUDGETS = {"minimal": 0, "low": 1024, "medium": 4096, "high": -1}  # Gemini 2.x thinking budgets (-1 = dynamic)
+
+
+def _thinking(model: str, reasoning: str) -> dict[str, Any]:
+    """Gemini 3+ takes a thinking level; 2.x a token budget (Pro can't switch thinking off)."""
+    level = reasoning if reasoning in _BUDGETS else "low"
+    if "gemini-2" in model:
+        budget = _BUDGETS[level]
+        return {"thinkingBudget": 128 if budget == 0 and "pro" in model else budget}
+    return {"thinkingLevel": level}
+
+
+def _contents(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """OpenAI-shaped history -> (system instruction, Gemini contents).
+
+    Tool calls keep the thought signature Gemini gave them: it must come back with the
+    call so the model keeps its reasoning across tool rounds."""
+    system: list[str] = []
+    contents: list[dict[str, Any]] = []
+    names: dict[str, str] = {}
+    for m in messages:
+        role, content = m.get("role"), m.get("content")
+        if role == "system":
+            system.append(str(content or ""))
+        elif role == "user":
+            contents.append({"role": "user", "parts": [{"text": str(content or "")}]})
+        elif role == "assistant":
+            parts: list[dict[str, Any]] = [{"text": content}] if content else []
+            for call in m.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                args = fn.get("arguments") or {}
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except json.JSONDecodeError:
+                        args = {}
+                names[call.get("id", "")] = fn.get("name", "")
+                part: dict[str, Any] = {"functionCall": {"name": fn.get("name", ""), "args": args}}
+                if call.get("thought_signature"):
+                    part["thoughtSignature"] = call["thought_signature"]
+                parts.append(part)
+            if parts:
+                contents.append({"role": "model", "parts": parts})
+        elif role == "tool":
+            try:
+                output = json.loads(content) if isinstance(content, str) else content
+            except json.JSONDecodeError:
+                output = {"result": content}
+            if not isinstance(output, dict):
+                output = {"result": output}
+            name = m.get("tool_name") or names.get(m.get("tool_call_id", ""), "")
+            part = {"functionResponse": {"name": name, "response": output}}
+            if contents and contents[-1]["role"] == "user" and "functionResponse" in contents[-1]["parts"][0]:
+                contents[-1]["parts"].append(part)  # parallel calls answer in one turn
+            else:
+                contents.append({"role": "user", "parts": [part]})
+    return "\n\n".join(s for s in system if s), contents
+
+
+async def chat(key: str, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
+               reasoning: str = "low", timeout: float = 90) -> dict[str, Any]:
+    """One round with the native API (thinking + function calling).
+    Returns an OpenAI-shaped assistant message: role, content, tool_calls."""
+    model = model or CHAT_MODEL
+    system, contents = _contents(messages)
+    body: dict[str, Any] = {"contents": contents, "generationConfig": {"thinkingConfig": _thinking(model, reasoning)}}
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    if tools:
+        body["tools"] = [{"functionDeclarations": [
+            {"name": t["function"]["name"], "description": t["function"].get("description", ""),
+             "parametersJsonSchema": t["function"].get("parameters") or {"type": "object", "properties": {}}}
+            for t in tools if t.get("function")]}]
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(f"{GEMINI_API}/models/{model}:generateContent", json=body, headers=_headers(key))
+    if resp.status_code != 200:
+        raise _error(resp)
+    data = resp.json()
+    if not data.get("candidates"):
+        reason = (data.get("promptFeedback") or {}).get("blockReason") or "no candidates"
+        raise GeminiError(f"Gemini returned no answer ({reason})")
+    parts = (data["candidates"][0].get("content") or {}).get("parts") or []
+    calls = []
+    for i, p in enumerate(parts):
+        fc = p.get("functionCall") if isinstance(p, dict) else None
+        if fc:
+            call = {"id": fc.get("id") or f"call_{i}", "type": "function",
+                    "function": {"name": fc.get("name", ""), "arguments": fc.get("args") or {}}}
+            if p.get("thoughtSignature"):
+                call["thought_signature"] = p["thoughtSignature"]
+            calls.append(call)
+    msg: dict[str, Any] = {"role": "assistant", "content": _text(data)}
+    if calls:
+        msg["tool_calls"] = calls
+    return msg
 
 
 async def transcribe(key: str, wav: bytes, model: str = "", timeout: float = 20) -> str:

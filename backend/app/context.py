@@ -89,6 +89,7 @@ class Context:
     search_history: SearchHistory
     favorites: Favorites
     playlists: Playlists
+    skills: Any
     started_at: float = time.time()
 
 

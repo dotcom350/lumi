@@ -59,6 +59,7 @@ TOOLS: list[dict[str, Any]] = [
                     "query": {"type": "string", "description": "What to play, e.g. 'Queen', 'Thriller', 'relaxing jazz'"},
                     "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist", "any"]},
                     "provider": {"type": "string", "enum": ["spotify", "youtube", "local", "default"]},
+                    "variety": {"type": "boolean", "description": "true when the request is a mood, genre or 'something' (relaxing music, jazz, something to dance to): each time a different pick, avoiding what played recently. false for a specific song, artist, album or station."},
                     "room": ROOM_PARAM,
                 },
                 "required": ["query"],
@@ -83,7 +84,7 @@ TOOLS: list[dict[str, Any]] = [
             "description": "Search YouTube and play the best matching video on the display.",
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string"}, "room": ROOM_PARAM},
+                "properties": {"query": {"type": "string"}, "variety": {"type": "boolean", "description": "true when the request is a mood, genre or 'something' (relaxing music, jazz, something to dance to): each time a different pick, avoiding what played recently. false for a specific song, artist, album or station."}, "room": ROOM_PARAM},
                 "required": ["query"],
             },
         },
@@ -95,7 +96,7 @@ TOOLS: list[dict[str, Any]] = [
             "description": "Play an internet radio station by name or genre.",
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string"}, "room": ROOM_PARAM},
+                "properties": {"query": {"type": "string"}, "variety": {"type": "boolean", "description": "true when the request is a mood, genre or 'something' (relaxing music, jazz, something to dance to): each time a different pick, avoiding what played recently. false for a specific song, artist, album or station."}, "room": ROOM_PARAM},
                 "required": ["query"],
             },
         },
@@ -136,7 +137,9 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
-        "function": {"name": "get_weather", "description": "Current weather and today's forecast.", "parameters": {"type": "object", "properties": {}}},
+        "function": {"name": "get_weather", "description": "Current weather, today's forecast and the forecast for the coming days (up to 10). For a question about tomorrow, the weekend or a weekday, set 'days' to cover it and answer about that day.",
+                     "parameters": {"type": "object", "properties": {
+                         "days": {"type": "integer", "description": "How many days of forecast to include, counting today (1-10). Default 1."}}}},
     },
     {
         "type": "function",
@@ -276,6 +279,8 @@ class Brain:
             return await codex.respond(self.store, self.provider, self.model, messages, tools, self.reasoning)
         if self.provider == "chatgpt":
             return await chatgpt.respond(self.key, self.model, messages, tools, reasoning=self.reasoning, timeout=CLOUD_TIMEOUT_S)
+        if self.provider == "gemini":
+            return await gemini.chat(self.key, self.model, messages, tools, self.reasoning, timeout=CLOUD_TIMEOUT_S)
         if self.provider in OPENAI_GATEWAYS:
             return await openai_compat.chat(self.url, self.key, self.model, messages, tools, timeout=CLOUD_TIMEOUT_S)
         body: dict[str, Any] = {"model": self.model, "messages": messages, "stream": False, "keep_alive": "30m",
@@ -295,17 +300,17 @@ class Brain:
 
 BRAIN_LABELS = {"meta": "Meta Muse", "omniroute": "OmniRoute", "nvidia": "NVIDIA", "openrouter": "OpenRouter", "gemini": "Gemini",
                 "chatgpt": "ChatGPT", "auto": "OpenAI auto", "codex": "ChatGPT Codex", "openai": "OpenAI"}
-OPENAI_GATEWAYS = ("omniroute", "nvidia", "openrouter", "gemini")
+OPENAI_GATEWAYS = ("omniroute", "nvidia", "openrouter")
 # Tried in this order when the chosen one fails; OpenRouter serves NVIDIA's model when NVIDIA refuses the key.
 CLOUD_BRAINS = ("chatgpt", "nvidia", "openrouter", "gemini", "omniroute", "meta")
 CLOUD_TIMEOUT_S = 25  # a voice reply that takes longer is better answered by the next brain
-BRAIN_ERRORS = (httpx.HTTPError, meta_ai.MetaError, openai_compat.GatewayError, chatgpt.ChatGPTError)
+BRAIN_ERRORS = (httpx.HTTPError, meta_ai.MetaError, openai_compat.GatewayError, chatgpt.ChatGPTError, gemini.GeminiError)
 
 
 class Assistant:
     def __init__(self, cfg: Config, store: SettingsStore, hub: Hub, media: MediaService, speech: SpeechService,
                  weather: WeatherService, timers: TimerService, calendar: CalendarService,
-                 history: Any = None, favorites: Any = None, playlists: Any = None) -> None:
+                 history: Any = None, favorites: Any = None, playlists: Any = None, skills: Any = None) -> None:
         self.cfg = cfg
         self.store = store
         self.hub = hub
@@ -317,6 +322,7 @@ class Assistant:
         self.history = history
         self.favorites = favorites
         self.playlists = playlists
+        self.skills = skills
         self._history: dict[str, list[dict[str, Any]]] = {}
         self.gateway_models = openai_compat.ModelCache()
         self._handlers: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
@@ -329,6 +335,7 @@ class Assistant:
             "now_playing": self._t_now_playing,
             "get_weather": self._t_weather,
             "get_time": self._t_time,
+            "run_skill": self._t_run_skill,
             "set_timer": self._t_set_timer,
             "cancel_timer": self._t_cancel_timer,
             "show_screen": self._t_show_screen,
@@ -478,7 +485,7 @@ class Assistant:
             return Brain("openrouter", model, url=openrouter.API, key=key)
         if name == "gemini":
             key = await self.store.get_secret(gemini.GEMINI_SECRET)
-            return Brain("gemini", v.gemini_model or gemini.CHAT_MODEL, url=gemini.GEMINI_OPENAI, key=key) if key else None
+            return Brain("gemini", v.gemini_model or gemini.CHAT_MODEL, key=key, reasoning=v.gemini_reasoning) if key else None
         if name == "omniroute":
             url = v.omniroute_url.strip().rstrip("/")
             if not url:
@@ -522,9 +529,10 @@ class Assistant:
             )
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
         reply = ""
+        tools = await self.tools()
         async with httpx.AsyncClient(timeout=90, headers=brain.headers) as client:
             for _ in range(MAX_TOOL_ROUNDS):
-                msg = await brain.chat(client, messages, TOOLS)
+                msg = await brain.chat(client, messages, tools)
                 calls = msg.get("tool_calls") or []
                 messages.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")})
                 if not calls:
@@ -578,6 +586,7 @@ class Assistant:
             "ask one short question instead of guessing; the user answers right away without the wake word, "
             "and earlier turns of the conversation give you the context. "
             "Never claim you did something unless a tool returned ok=true; if a tool returns an error, explain it briefly. "
+            f"Today is {_today(settings)}. "
             f"The default music provider is {settings.media.default_music_provider}. "
             "Convert spoken durations to seconds for timers."
         )
@@ -601,14 +610,14 @@ class Assistant:
 
     # ------------------------------------------------------------------ tools
     async def _t_play_music(self, device_id: str, query: str, kind: str | None = None, provider: str | None = None,
-                            room: str | None = None, language: str = "en") -> dict[str, Any]:
+                            room: str | None = None, variety: bool | None = None, language: str = "en") -> dict[str, Any]:
         settings = await self.store.get()
         prov = provider if provider in ("spotify", "youtube", "local") else settings.media.default_music_provider
         target = await self._target(device_id, room)
         k = None if kind in (None, "any") else kind
         if prov == "youtube":
             k = "music"
-        result = await self.media.play(target, prov, query=query, kind=k)
+        result = await self.media.play(target, prov, query=query, kind=k, variety=bool(variety))
         return {"playing": result, "device": target}
 
     async def _t_play_playlist(self, device_id: str, name: str | None = None, shuffle: bool | None = None,
@@ -618,13 +627,15 @@ class Assistant:
         result = await self.media.play(target, "spotify", query=name, kind=kind, shuffle=shuffle)
         return {"playing": result}
 
-    async def _t_play_youtube(self, device_id: str, query: str, room: str | None = None, language: str = "en") -> dict[str, Any]:
+    async def _t_play_youtube(self, device_id: str, query: str, room: str | None = None, variety: bool | None = None,
+                              language: str = "en") -> dict[str, Any]:
         target = await self._target(device_id, room)
-        return {"playing": await self.media.play(target, "youtube", query=query)}
+        return {"playing": await self.media.play(target, "youtube", query=query, variety=bool(variety))}
 
-    async def _t_play_radio(self, device_id: str, query: str, room: str | None = None, language: str = "en") -> dict[str, Any]:
+    async def _t_play_radio(self, device_id: str, query: str, room: str | None = None, variety: bool | None = None,
+                            language: str = "en") -> dict[str, Any]:
         target = await self._target(device_id, room)
-        return {"playing": await self.media.play(target, "radio", query=query)}
+        return {"playing": await self.media.play(target, "radio", query=query, variety=bool(variety))}
 
     async def _t_media_control(self, device_id: str, action: str, room: str | None = None, language: str = "en") -> dict[str, Any]:
         target = await self._target(device_id, room)
@@ -648,14 +659,41 @@ class Assistant:
     async def _t_now_playing(self, device_id: str, language: str = "en") -> dict[str, Any]:
         return {"now_playing": self.media.now_playing(device_id)}
 
-    async def _t_weather(self, device_id: str, language: str = "en") -> dict[str, Any]:
+    async def _t_weather(self, device_id: str, days: int | None = None, language: str = "en") -> dict[str, Any]:
         s = (await self.store.get()).general
         if s.weather_latitude is None or s.weather_longitude is None:
             return {"ok": False, "error": "No weather location configured in settings"}
         w = await self.weather.current(s.weather_latitude, s.weather_longitude, s.temperature_unit, language)
         await self.hub.to_displays(device_id, {"type": "navigate", "screen": "weather"})
-        return {"location": s.weather_location_name, "now": f"{w['temperature']}{w['unit']} {w['description']}",
-                "high": w["today"]["max"], "low": w["today"]["min"], "rain_chance": w["today"]["precipitation"]}
+        out = {"location": s.weather_location_name, "now": f"{w['temperature']}{w['unit']} {w['description']}",
+               "high": w["today"]["max"], "low": w["today"]["min"], "rain_chance": w["today"]["precipitation"]}
+        n = max(1, min(10, int(days or 1)))
+        if n > 1:
+            out["unit"] = w["unit"]
+            out["forecast"] = [{"date": d["date"], "weekday": dt.date.fromisoformat(d["date"]).strftime("%A"), "high": d["max"],
+                                "low": d["min"], "condition": d["condition"], "rain_chance": d.get("precipitation")}
+                               for d in w["forecast"][:n]]
+        return out
+
+    async def tools(self) -> list[dict[str, Any]]:
+        """The built-in tools, plus `run_skill` when the user has set up skills."""
+        if not self.skills:
+            return TOOLS
+        from .skills import tool
+
+        try:
+            extra = tool(await self.skills.list())
+        except Exception as exc:  # noqa: BLE001 - a broken skill table must not silence the assistant
+            log.warning("skills unavailable: %s", exc)
+            extra = None
+        return [*TOOLS, extra] if extra else TOOLS
+
+    async def _t_run_skill(self, device_id: str, name: str, input: str | None = None, language: str = "en") -> dict[str, Any]:  # noqa: A002
+        if not self.skills:
+            return {"ok": False, "error": "Skills are not available"}
+        result = await self.skills.run(name, input or "")
+        log.info("skill %r on %s -> %s", name, device_id, str(result.get("result"))[:200])
+        return result
 
     async def _t_time(self, device_id: str, language: str = "en") -> dict[str, Any]:
         s = (await self.store.get()).general
@@ -823,6 +861,16 @@ _EN_WORDS = frozenset(
     "from with without on off timer minutes seconds radio video videos something nothing now today tomorrow tonight "
     "who where when which thanks thank hello hi hey".split()
 )
+
+
+def _today(settings: Any) -> str:
+    """Weekday and date where the display is (for "tomorrow", "this weekend"…)."""
+    tz = settings.general.timezone
+    try:
+        now = dt.datetime.now(ZoneInfo(tz)) if tz else dt.datetime.now().astimezone()
+    except Exception:  # noqa: BLE001 - unknown time zone
+        now = dt.datetime.now().astimezone()
+    return now.strftime("%A, %Y-%m-%d")
 
 
 def _guess_language(text: str, default: str) -> str:

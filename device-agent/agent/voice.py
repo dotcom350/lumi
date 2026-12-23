@@ -25,9 +25,9 @@ log = logging.getLogger("agent.voice")
 RATE = 16000
 FRAME = 1280  # 80 ms, the chunk size OpenWakeWord expects
 PREROLL_FRAMES = 4
-MAX_RECORD_S = 9.0
+MAX_RECORD_S = 20.0
 NO_SPEECH_TIMEOUT_S = 4.0
-END_SILENCE_S = 0.9
+END_SILENCE_S = 1.3  # people pause to think mid-sentence; shorter cuts them off
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 Hook = Callable[[], Awaitable[None]]
@@ -230,14 +230,14 @@ class VoiceLoop:
                 floor = level
             if not speech_started:
                 floor = 0.9 * floor + 0.1 * level if level < floor + 0.08 else floor
-            is_speech = level > floor + 0.12
+            is_speech = level > floor + (0.07 if speech_started else 0.12)  # softer trailing words still count
             if is_speech:
                 speech_started = True
                 silence_s = 0.0
             elif speech_started:
                 silence_s += FRAME / RATE
             elapsed = now - started
-            if speech_started and silence_s >= END_SILENCE_S:
+            if speech_started and silence_s >= float(self.voice_settings.get("end_silence_ms") or END_SILENCE_S * 1000) / 1000:
                 break
             if not speech_started and elapsed > NO_SPEECH_TIMEOUT_S:
                 return None

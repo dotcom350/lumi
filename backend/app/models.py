@@ -50,9 +50,15 @@ class AudioSettings(BaseModel):
 
 class VoiceSettings(BaseModel):
     wake_words: list[str] = ["hey_jarvis"]
+    # Wake by any name you choose (e.g. "Lumi"): short bursts of speech are checked by the local
+    # voice engine. Empty = only the built-in wake words above.
+    wake_name: str = Field("", max_length=40)
+    # Confirm built-in wake word detections with the voice engine (no false wakes from clicks or TV).
+    wake_verify: bool = True
     custom_wake_word_models: list[str] = []
     wake_sensitivity: float = Field(default=0.5, ge=0.05, le=0.95)
     display_wake_word: bool = True  # displays without an agent (iPad, tablets) listen in the browser
+    end_silence_ms: int = Field(1300, ge=600, le=4000)  # silence that ends a spoken command (longer = more patient)
     follow_up: bool = True  # after a reply, listen a few seconds more so you can continue without the wake word
     user_title: str = Field(default="", max_length=40)  # how the assistant addresses you, e.g. "señor"
     stt_model: str = "small"
@@ -92,6 +98,11 @@ class VoiceSettings(BaseModel):
     stt_provider: Literal["auto", "codex", "openai", "whisper", "meta", "nvidia", "gemini"] = "whisper"
     nvidia_model: str = ""  # build.nvidia.com chat model; empty = the fastest measured
     gemini_model: str = ""  # Gemini chat model; empty = gemini-3.5-flash-lite
+    # "live": spoken conversation streamed with Gemini Live (fast, interruptible; needs the Gemini key).
+    # "classic": record -> transcribe -> think -> speak with the providers chosen above.
+    conversation_mode: Literal["live", "classic"] = "live"
+    live_model: str = ""  # Gemini Live model; empty = gemini-4-live
+    gemini_reasoning: Literal["minimal", "low", "medium", "high"] = "low"  # Gemini thinking level
     chatgpt_model: str = ""  # model on the signed-in ChatGPT plan; empty = the fastest-looking listed one
     chatgpt_reasoning: Literal["none", "minimal", "low", "medium"] = "low"
     # OmniRoute (or any OpenAI-compatible gateway): base URL ending in /v1. The key is

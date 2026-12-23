@@ -28,6 +28,7 @@ from .services.kiosks import KioskService
 from .services.library import Favorites, Playlists, SearchHistory
 from .services.media import MediaService
 from .services.settings_store import SettingsStore
+from .services.skills import SkillStore
 from .services.speech import SpeechService
 from .services.spotify_web import SCOPES as SPOTIFY_SCOPES, SpotifyWeb
 from .services.levels import LevelTracks, LiveLevels
@@ -85,15 +86,16 @@ async def build_context() -> Context:
     timers = TimerService(db, on_timer)
     favorites = Favorites(db)
     playlists = Playlists(db)
+    skills = SkillStore(db, vault)
     assistant = Assistant(cfg, store, hub, media, speech, weather, timers, calendar,
-                          history=history, favorites=favorites, playlists=playlists)
+                          history=history, favorites=favorites, playlists=playlists, skills=skills)
     context = Context(
         cfg=cfg, db=db, vault=vault, store=store, hub=hub, weather=weather,
         wallpapers=WallpaperService(cfg.cache_dir, cfg.wikimedia_contact or cfg.public_url), spotify=spotify, youtube=youtube,
         radio=radio, local=local, media=media, speech=speech, timers=timers,
         calendar=calendar, assistant=assistant, logs=ring, history=history, discover=discover, yt_streams=YouTubeStreams(),
         levels=LevelTracks(), live_levels=LiveLevels(), kiosks=KioskService(db),
-        search_history=SearchHistory(db), favorites=favorites, playlists=playlists,
+        search_history=SearchHistory(db), favorites=favorites, playlists=playlists, skills=skills,
     )
     holder["ctx"] = context
     return context

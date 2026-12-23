@@ -58,7 +58,7 @@ export function WeatherScreen({ weather, lang }: { weather: Weather | null; lang
             ))}
           </Glass>
           <Glass className="grid grid-cols-5 gap-2 rounded-[2rem] p-4 @[48rem]:col-span-2">
-            {weather.forecast.map((d) => (
+            {weather.forecast.slice(0, 7).map((d) => (
               <div key={d.date} className="flex flex-col items-center gap-1">
                 <span className="text-sm font-medium capitalize text-white/75">{new Intl.DateTimeFormat(loc, { weekday: "short" }).format(new Date(`${d.date}T12:00`))}</span>
                 <WeatherIcon condition={d.condition} size={48} animate={false} />

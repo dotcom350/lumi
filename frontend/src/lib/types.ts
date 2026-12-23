@@ -38,6 +38,9 @@ export interface Settings {
     wake_sensitivity: number;
     display_wake_word: boolean;
     follow_up: boolean;
+    wake_name: string;
+    wake_verify: boolean;
+    end_silence_ms: number;
     user_title: string;
     stt_model: string;
     tts_provider: "elevenlabs" | "fishaudio" | "gemini" | "nvidia" | "piper";
@@ -72,6 +75,9 @@ export interface Settings {
     stt_provider: "auto" | "codex" | "openai" | "whisper" | "meta" | "nvidia" | "gemini";
     nvidia_model: string;
     gemini_model: string;
+    gemini_reasoning: "minimal" | "low" | "medium" | "high";
+    conversation_mode: "live" | "classic";
+    live_model: string;
     chatgpt_model: string;
     chatgpt_reasoning: "none" | "minimal" | "low" | "medium";
   };

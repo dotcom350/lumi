@@ -1,4 +1,4 @@
-import { AudioLines, Blocks, Loader2, LogOut, Menu, MonitorSmartphone, Palette, Server, SlidersHorizontal, Speaker, Tablet, X } from "lucide-react";
+import { AudioLines, Blocks, Sparkles, Loader2, LogOut, Menu, MonitorSmartphone, Palette, Server, SlidersHorizontal, Speaker, Tablet, X } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 
@@ -12,6 +12,7 @@ import { DevicesPage } from "./DevicesPage";
 import { IntegrationsPage } from "./IntegrationsPage";
 import { KiosksPage } from "./KiosksPage";
 import { AppearancePage, AudioPage, GeneralPage, VoicePage } from "./SettingsPages";
+import { SkillsPage } from "./SkillsPage";
 import { SystemPage } from "./SystemPage";
 
 const NAV = [
@@ -19,6 +20,7 @@ const NAV = [
   { to: "appearance", label: "Appearance", icon: Palette },
   { to: "audio", label: "Audio", icon: Speaker },
   { to: "voice", label: "Voice assistant", icon: AudioLines },
+  { to: "skills", label: "Skills", icon: Sparkles },
   { to: "integrations", label: "Integrations", icon: Blocks },
   { to: "devices", label: "Devices", icon: MonitorSmartphone },
   { to: "kiosks", label: "Kiosks", icon: Tablet },
@@ -124,6 +126,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
               <Route path="appearance" element={<AppearancePage />} />
               <Route path="audio" element={<AudioPage />} />
               <Route path="voice" element={<VoicePage />} />
+              <Route path="skills" element={<SkillsPage />} />
               <Route path="integrations" element={<IntegrationsPage />} />
               <Route path="devices" element={<DevicesPage />} />
               <Route path="kiosks" element={<KiosksPage />} />

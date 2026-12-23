@@ -44,11 +44,32 @@ describe("Endpointer", () => {
     return { state: "listening", at: levels.length * 80 };
   };
 
-  it("ends the command 0.8 s after speech stops", () => {
+  it("ends the command 1.3 s after speech stops", () => {
     const ep = new Endpointer({ floor: 0.2 });
-    const r = run(ep, [...Array(5).fill(0.2), ...Array(15).fill(0.6), ...Array(30).fill(0.2)]);
+    const r = run(ep, [...Array(5).fill(0.2), ...Array(20).fill(0.6), ...Array(30).fill(0.2)]);
     expect(r.state).toBe("done");
-    expect(r.at).toBe((5 + 15 + 10) * 80);
+    expect(r.at).toBe((5 + 20 + 17) * 80);
+  });
+
+  it("waits through a thinking pause in the middle of a sentence", () => {
+    // "pon la canción de..." 1.6 s, a 1 s pause to remember, "...Bad Bunny", then silence.
+    const levels = [...Array(20).fill(0.6), ...Array(12).fill(0.2), ...Array(10).fill(0.6), ...Array(30).fill(0.2)];
+    expect(run(new Endpointer({ floor: 0.2 }), levels)).toEqual({ state: "done", at: (20 + 12 + 10 + 17) * 80 });
+  });
+
+  it("counts a softer trailing word as speech, not silence", () => {
+    const levels = [...Array(20).fill(0.6), ...Array(15).fill(0.29), ...Array(30).fill(0.2)];
+    expect(run(new Endpointer({ floor: 0.2 }), levels).at).toBe((20 + 15 + 17) * 80);
+  });
+
+  it("is more patient after a single word (a hesitation)", () => {
+    const levels = [...Array(6).fill(0.6), ...Array(40).fill(0.2)];
+    expect(run(new Endpointer({ floor: 0.2 }), levels).at).toBe((6 + 23) * 80);
+  });
+
+  it("honours a custom end-of-speech silence", () => {
+    const levels = [...Array(20).fill(0.6), ...Array(40).fill(0.2)];
+    expect(run(new Endpointer({ floor: 0.2, endSilenceMs: 2000 }), levels).at).toBe((20 + 25) * 80);
   });
 
   it("detects speech that is already going when recording starts", () => {
@@ -60,11 +81,13 @@ describe("Endpointer", () => {
 
   it("waits for the command after the chime instead of ending on it (wake word)", () => {
     // 0.3 s chime / end of "Jarvis", 1.2 s pause while you take a breath, then the command.
-    const levels = [...Array(4).fill(0.6), ...Array(15).fill(0.2), ...Array(12).fill(0.6), ...Array(12).fill(0.2)];
+    const levels = [...Array(4).fill(0.6), ...Array(15).fill(0.2), ...Array(20).fill(0.6), ...Array(30).fill(0.2)];
     const r = run(new Endpointer({ floor: 0.2, ignoreMs: 400 }), levels);
-    expect(r).toEqual({ state: "done", at: (4 + 15 + 12 + 10) * 80 });
-    // Without the ignore window the chime alone would have ended the recording.
-    expect(run(new Endpointer({ floor: 0.2 }), levels).at).toBe((4 + 10) * 80);
+    expect(r).toEqual({ state: "done", at: (4 + 15 + 20 + 17) * 80 });
+    // Without the ignore window the chime alone would have counted as the start of the command.
+    const ep = new Endpointer({ floor: 0.2 });
+    run(ep, levels.slice(0, 4));
+    expect(ep.speech).toBe(true);
   });
 
   it("does not take a click or a beep for speech", () => {

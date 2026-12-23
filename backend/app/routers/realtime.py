@@ -53,6 +53,25 @@ async def _snapshot(device_id: str) -> dict[str, Any]:
     }
 
 
+@router.websocket("/ws/assistant/live")
+async def assistant_live_ws(ws: WebSocket) -> None:
+    """A live spoken conversation with Gemini Live (see services/gemini_live.py)."""
+    from ..services.gemini_live import LiveBridge
+
+    await ws.accept()
+    device = await _auth_ws(ws)
+    if not device:
+        return
+    c = ctx()
+    try:
+        await LiveBridge(ws, device["id"], c.assistant, c.hub, c.store).run()
+    finally:
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @router.websocket("/ws/display")
 async def display_ws(ws: WebSocket) -> None:
     await ws.accept()

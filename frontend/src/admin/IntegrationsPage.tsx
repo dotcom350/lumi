@@ -714,6 +714,13 @@ function GeminiGroup({ status, onChange }: { status: IntegrationStatus | null; o
           </SelectContent>
         </Select>
       </Row>
+      <SelectRow
+        label="Thinking depth"
+        hint="Gemini reasons before it answers or acts. More thinking gives better answers but slower replies. Low suits a voice assistant."
+        value={v.gemini_reasoning ?? "low"}
+        options={[{ value: "minimal", label: "Minimal (fastest)" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High (slowest)" }]}
+        onChange={(x) => update("voice", { gemini_reasoning: x })}
+      />
     </Group>
   );
 }

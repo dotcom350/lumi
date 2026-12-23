@@ -70,7 +70,11 @@ export function noiseFloor(levels: readonly number[]): number {
 }
 
 export interface EndpointOptions {
-  /** Silence after speech that ends the command (pauses inside a sentence are 0.3–0.6 s). */
+  /**
+   * Silence after speech that ends the command. Pauses inside a sentence are 0.3–0.6 s, but
+   * people thinking mid-sentence ("pon… la de…") pause longer, so this is generous; after only a
+   * word or two (likely a hesitation, not a finished command) it waits 40% longer.
+   */
   endSilenceMs?: number;
   maxMs?: number;
   /** Give up when nobody speaks for this long. */
@@ -95,11 +99,12 @@ export class Endpointer {
   private elapsed = 0;
   private loudFor = 0;
   private silentFor = 0;
+  private spokenFor = 0;
   private readonly o: Required<Omit<EndpointOptions, "floor">>;
 
   constructor(options: EndpointOptions = {}) {
     const { floor, ...rest } = options;
-    this.o = { endSilenceMs: 800, maxMs: 9000, noSpeechMs: 4500, ignoreMs: 0, minSpeechMs: 160, ...rest };
+    this.o = { endSilenceMs: 1300, maxMs: 20000, noSpeechMs: 4500, ignoreMs: 0, minSpeechMs: 160, ...rest };
     this.floor = floor ?? -1;
   }
 
@@ -109,16 +114,21 @@ export class Endpointer {
     this.elapsed += ms;
     const loud = lvl > this.floor + 0.12;
     if (this.speech) {
-      this.silentFor = loud ? 0 : this.silentFor + ms;
+      // Hysteresis: a softer level still counts as talking (trailing syllables, a quieter word).
+      const talking = lvl > this.floor + 0.07;
+      this.silentFor = talking ? 0 : this.silentFor + ms;
+      if (talking) this.spokenFor += ms;
     } else if (this.elapsed > this.o.ignoreMs) {
       this.floor = this.floor * 0.9 + Math.min(lvl, this.floor + 0.08) * 0.1;
       this.loudFor = loud ? this.loudFor + ms : 0;
       if (this.loudFor >= this.o.minSpeechMs) {
         this.speech = true;
         this.silentFor = 0;
+        this.spokenFor = this.loudFor;
       }
     }
-    if (this.speech && this.silentFor >= this.o.endSilenceMs) return "done";
+    const patience = this.spokenFor < 1200 ? this.o.endSilenceMs * 1.4 : this.o.endSilenceMs;
+    if (this.speech && this.silentFor >= patience) return "done";
     if (this.elapsed >= this.o.maxMs) return this.speech ? "done" : "silent";
     if (!this.speech && this.elapsed >= this.o.noSpeechMs) return "silent";
     return "listening";

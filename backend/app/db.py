@@ -117,6 +117,13 @@ CREATE TABLE IF NOT EXISTS favorites (
     UNIQUE (provider, uri)
 );
 CREATE INDEX IF NOT EXISTS idx_favorites_recent ON favorites(added_at DESC);
+CREATE TABLE IF NOT EXISTS skills (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    config TEXT NOT NULL,
+    secret BLOB,
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS playlists (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,

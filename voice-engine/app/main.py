@@ -91,7 +91,7 @@ def _decode(path: str) -> Any:
     return np.frombuffer(proc.stdout, np.int16).astype(np.float32) / 32768.0
 
 
-def _transcribe(path: str, language: str | None, model: str) -> dict[str, Any]:
+def _transcribe(path: str, language: str | None, model: str, prompt: str = "") -> dict[str, Any]:
     m = _get_whisper(model)
     audio = _decode(path)
     if audio.size < 1600:
@@ -113,6 +113,7 @@ def _transcribe(path: str, language: str | None, model: str) -> dict[str, Any]:
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 400},
         condition_on_previous_text=False,
+        initial_prompt=prompt or None,  # e.g. the wake name, so an unusual name is spelled as expected
     )
     text = " ".join(s.text.strip() for s in segments).strip()
     return {"text": text, "language": info.language, "language_probability": round(info.language_probability, 3),
@@ -120,7 +121,7 @@ def _transcribe(path: str, language: str | None, model: str) -> dict[str, Any]:
 
 
 @app.post("/stt")
-async def stt(file: UploadFile = File(...), language: str = Form(""), model: str = Form("")) -> dict[str, Any]:
+async def stt(file: UploadFile = File(...), language: str = Form(""), model: str = Form(""), prompt: str = Form("")) -> dict[str, Any]:
     model = model or DEFAULT_WHISPER
     if model not in WHISPER_ALLOWED:
         raise HTTPException(400, f"Unsupported model {model}")
@@ -134,7 +135,7 @@ async def stt(file: UploadFile = File(...), language: str = Form(""), model: str
         tmp.write(data)
         tmp.flush()
         started = time.time()
-        result = await asyncio.to_thread(_transcribe, tmp.name, language or None, model)
+        result = await asyncio.to_thread(_transcribe, tmp.name, language or None, model, prompt[:200])
     result["elapsed"] = round(time.time() - started, 2)
     log.info("stt %.2fs audio -> %d chars in %.2fs", result["duration"], len(result["text"]), result["elapsed"])
     return result

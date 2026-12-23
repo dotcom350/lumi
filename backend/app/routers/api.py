@@ -520,6 +520,33 @@ async def utterance(device_id: str, file: UploadFile = File(...), follow_up: boo
     return await ctx().assistant.handle_audio(device_id, data, file.filename or "speech.webm", file.content_type or "", follow_up=follow_up)
 
 
+@router.post("/assistant/{device_id}/wake-check")
+async def wake_check(device_id: str, file: UploadFile = File(...), word: str = Form(""),
+                     p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """Was this short clip the wake name (or `word`, a built-in wake word to confirm)?
+    Transcribed by the local voice engine; returns what followed the name, if anything."""
+    from ..services import wake_check as wc
+
+    device_scope(p, device_id)
+    data = await file.read(MAX_UTTERANCE_BYTES + 1)
+    if not data or len(data) > MAX_UTTERANCE_BYTES:
+        raise HTTPException(400, "Bad clip")
+    c = ctx()
+    settings = await c.store.get()
+    name = wc.BUILTIN_NAMES.get(word) or settings.voice.wake_name.strip()
+    if not name:
+        return {"match": False, "text": "", "rest": ""}
+    try:
+        text = await wc.transcribe(c.cfg.voice_engine_url.rstrip("/"), data, name, settings.general.language)
+    except httpx.HTTPError as exc:
+        # Voice engine down: trust the display's own detector for built-in words, not for a name.
+        log.warning("wake check unavailable: %s", exc)
+        return {"match": bool(word), "text": "", "rest": "", "unchecked": True}
+    ok, rest = wc.match(name, text)
+    log.info("wake check on %s (%s): %r -> %s", device_id, name, text, "yes" if ok else "no")
+    return {"match": ok, "text": text, "rest": rest}
+
+
 @router.post("/assistant/{device_id}/text")
 async def text_command(device_id: str, body: TextCommand, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
     device_scope(p, device_id)

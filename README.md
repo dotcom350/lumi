@@ -106,6 +106,12 @@ Assistant configuration (Admin → Integrations):
 | Voice | NVIDIA Magpie (Leo / Diego) | key rejected → falls back to OpenRouter's free HeyGen "Gareth" voice → Piper |
 | Brain backup | OpenRouter `nvidia/nemotron-3.5-lightning` | working on the free account |
 
+**Since 2026-12-22 the default is Live mode** (Admin → Voice assistant → Conversation mode). The tablet ("Kitchen", Lumi kiosk app) talks to **Gemini Live** (`gemini-4-live`) through the server: speech streams both ways, the first audio comes back in about 0.7 s, and you can interrupt it. The Gemini key is on the **free tier**, so the classic Gemini voice is limited to 10 requests a day; Live has its own quota. Classic mode (record → transcribe → think → speak, providers in the table above) is kept as the fallback.
+
+- **Wake name:** Admin → Voice assistant → Wake name. The display catches short bursts of speech, and the server's local Whisper `tiny` checks them for the name (about 0.5–1.3 s). The same check confirms the built-in wake words, so clicks and keyboards don't wake it.
+- **Skills:** Admin → Skills. These are webhooks with a name, a "when to use it" sentence and JSON field mapping. The assistant gets a `run_skill` tool listing them, calls the webhook and reads the mapped fields.
+- **Gemini Live + `thinkingConfig` breaks tool calls** (it answers "system error" instead of calling the tool). Live therefore runs without a thinking level.
+
 Facts that save time:
 
 - **Responses are slow when speech recognition is local.** The other steps are fast: about 1 s to think and act, and a 0.8 s end-of-speech wait. A command takes about 2–3 s in total with a cloud recognizer, and 8–20 s with local Whisper on a CPU without AVX2.
@@ -137,9 +143,12 @@ backend/app/services/speech.py      speech recognition / voice provider order, r
 backend/app/services/chatgpt.py     Sign in with ChatGPT (OAuth + PKCE), Responses API, model choice (FAST_MODELS)
 backend/app/services/nvidia.py      NVIDIA chat (OpenAI-compatible) + Whisper / Magpie over Riva gRPC
 backend/app/services/openrouter.py  OpenRouter backup for NVIDIA: Whisper large-v3, Nemotron, free voices
+backend/app/services/gemini_live.py live conversation: display socket <-> Gemini Live (audio both ways, tools, end_conversation)
+backend/app/services/skills.py      skills: webhooks + JSON field mapping, the run_skill tool, encrypted headers
+backend/app/services/wake_check.py  wake by name / confirming wake words with the local Whisper "tiny"
 backend/app/services/streams.py     YouTube resolve (yt-dlp), HLS remux, raw PCM for iOS, radio relay
 backend/app/routers/api.py, admin.py   HTTP API (display/devices) and admin API
-frontend/src/display/               the display: Assistant.tsx (wake word, recording, conversation),
+frontend/src/display/               the display: Assistant.tsx (wake word, recording, conversation), live.ts (Live mode),
                                     BrowserPlayer.tsx (audio/video, PCM follower, ducking, video controls),
                                     MusicPlayer.tsx (player screen), pcm/ (Web Audio PCM stream + follower)
 frontend/src/admin/                 admin dashboard (IntegrationsPage.tsx: AI, speech, voice providers)

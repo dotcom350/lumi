@@ -64,7 +64,7 @@ class WeatherService:
             "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m",
             "daily": "temperature_2m_max,temperature_2m_min,sunrise,sunset,weather_code,precipitation_probability_max",
             "hourly": "temperature_2m,weather_code",
-            "forecast_days": 5,
+            "forecast_days": 10,
             "forecast_hours": 12,
             "timezone": "auto",
             "temperature_unit": unit,
@@ -100,6 +100,7 @@ class WeatherService:
                     "max": round(daily["temperature_2m_max"][i]),
                     "min": round(daily["temperature_2m_min"][i]),
                     "condition": describe(int(daily["weather_code"][i]), lang)[0],
+                    "precipitation": daily["precipitation_probability_max"][i],
                 }
                 for i in range(len(daily["time"]))
             ],

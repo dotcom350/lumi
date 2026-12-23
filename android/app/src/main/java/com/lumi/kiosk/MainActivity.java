@@ -91,6 +91,7 @@ public class MainActivity extends Activity {
     private LinearLayout buttons;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private AudioRoute audioRoute;
     private final ExecutorService bg = Executors.newCachedThreadPool();
 
     private volatile int workerGen;
@@ -134,6 +135,8 @@ public class MainActivity extends Activity {
         if (server != null && prefs.displayDevice() != null && prefs.kioskToken() != null) loadDisplay(server, null);
         else status(getString(R.string.searching), "", true, false);
         startWorker();
+        audioRoute = new AudioRoute(this, ui);
+        audioRoute.start();
     }
 
     @Override
@@ -153,6 +156,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         workerGen++; // the worker notices and exits
+        if (audioRoute != null) audioRoute.stop();
         bg.shutdownNow();
         if (web != null) web.destroy();
         super.onDestroy();

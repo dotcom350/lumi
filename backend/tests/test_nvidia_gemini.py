@@ -15,7 +15,7 @@ from app.services import gemini, nvidia
 from app.services.assistant import _strip_markup
 
 NV_CHAT = f"{nvidia.NVIDIA_URL}/chat/completions"
-GM_CHAT = f"{gemini.GEMINI_OPENAI}/chat/completions"
+GM_CHAT = f"{gemini.GEMINI_API}/models/{gemini.CHAT_MODEL}:generateContent"
 GM_MODELS = {"models": [
     {"name": "models/gemini-3.5-flash-lite", "displayName": "Gemini 3.5 Flash-Lite", "supportedGenerationMethods": ["generateContent"]},
     {"name": "models/gemini-3.8-flash", "displayName": "Gemini 3.8 Flash", "supportedGenerationMethods": ["generateContent"]},
@@ -39,6 +39,10 @@ def _reply(content=None, calls=None):
     if calls:
         msg["tool_calls"] = calls
     return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+
+def _gm_reply(*parts):
+    return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": list(parts)}}]})
 
 
 @pytest.fixture()
@@ -169,12 +173,40 @@ def test_failing_brain_hands_over_to_gemini(client, admin, device, nv):
     _save_gemini(client, admin)
     with respx.mock:
         respx.post(NV_CHAT).mock(return_value=httpx.Response(503, json={"detail": "busy"}))
-        gm = respx.post(GM_CHAT).mock(return_value=_reply("Son las cinco."))
+        gm = respx.post(GM_CHAT).mock(return_value=_gm_reply({"text": "Son las cinco."}))
         r = client.post(f"/api/assistant/{device['id']}/text", json={"text": "¿Qué hora es?", "speak": False},
                         headers={"Authorization": f"Bearer {device['token']}"})
     assert r.json()["ok"] is True and r.json()["reply"] == "Son las cinco."
-    assert gm.calls.last.request.headers["authorization"] == "Bearer gm-key"
-    assert json.loads(gm.calls.last.request.read())["model"] == gemini.CHAT_MODEL
+    assert gm.calls.last.request.headers["x-goog-api-key"] == "gm-key"
+    body = json.loads(gm.calls.last.request.read())
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert "Son las cinco" not in json.dumps(body) and body["systemInstruction"]["parts"][0]["text"]
+
+
+def test_gemini_reasons_and_keeps_its_thoughts_across_tools(client, admin, device, nv):
+    """Gemini is the brain, called natively: it thinks, calls a tool, and gets its thought signature back."""
+    _save_gemini(client, admin)
+    client.patch("/api/admin/settings", json={"voice": {"llm_provider": "gemini", "gemini_reasoning": "high"}}, headers=admin)
+    bodies = []
+
+    def chat(request):
+        bodies.append(json.loads(request.read()))
+        if len(bodies) == 1:
+            return _gm_reply({"text": "thinking...", "thought": True},
+                             {"functionCall": {"name": "get_time", "args": {}}, "thoughtSignature": "sig-1"})
+        return _gm_reply({"text": "Son las cinco."})
+
+    with respx.mock:
+        respx.post(GM_CHAT).mock(side_effect=chat)
+        r = client.post(f"/api/assistant/{device['id']}/text", json={"text": "¿Qué hora es?", "speak": False},
+                        headers={"Authorization": f"Bearer {device['token']}"})
+    client.patch("/api/admin/settings", json={"voice": {"llm_provider": "nvidia", "gemini_reasoning": "low"}}, headers=admin)
+    assert r.json()["ok"] is True and "thinking" not in r.json()["reply"]
+    assert bodies[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "high"}
+    assert any(d["name"] == "get_time" for d in bodies[0]["tools"][0]["functionDeclarations"])
+    model_turn, tool_turn = bodies[-1]["contents"][-2:]
+    assert model_turn["role"] == "model" and model_turn["parts"][0]["thoughtSignature"] == "sig-1"
+    assert tool_turn["parts"][0]["functionResponse"]["name"] == "get_time"
 
 
 def test_brain_is_not_retried_after_an_action(client, admin, device, nv):
@@ -190,7 +222,7 @@ def test_brain_is_not_retried_after_an_action(client, admin, device, nv):
 
     with respx.mock:
         respx.post(NV_CHAT).mock(side_effect=chat)
-        gm = respx.post(GM_CHAT).mock(return_value=_reply("again"))
+        gm = respx.post(GM_CHAT).mock(return_value=_gm_reply({"text": "again"}))
         r = client.post(f"/api/assistant/{device['id']}/text", json={"text": "timer one minute", "speak": False},
                         headers={"Authorization": f"Bearer {device['token']}"})
     assert r.json()["ok"] is False and not gm.called and r.json()["actions"][0]["tool"] == "set_timer"

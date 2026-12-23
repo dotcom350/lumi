@@ -8,6 +8,7 @@ import { t } from "@/lib/i18n";
 import { mediaPlaying, useDisplay } from "@/lib/store";
 import type { AssistantPhase, Lang } from "@/lib/types";
 
+import { runLive } from "./live";
 import { supportedWakeWords, WAKE_LABELS } from "./wake/detector";
 import { voiceListener } from "./wake/listener";
 
@@ -225,14 +226,16 @@ export function WakeWord({ lang, send }: { lang: Lang; send: (msg: unknown) => v
   const notify = useDisplay((s) => s.notify);
   const announced = useRef<string>("");
 
+  const wakeName = (voice?.wake_name ?? "").trim();
+  const verify = voice?.wake_verify !== false;
   const wordsKey = supportedWakeWords(voice?.wake_words ?? []).join(",");
   const words = useMemo(() => (wordsKey ? (wordsKey.split(",") as ReturnType<typeof supportedWakeWords>) : []), [wordsKey]);
   // Music or a video in the room drowns part of “Hey Jarvis”: a little more sensitive while it plays.
   const playing = useDisplay((s) => mediaPlaying(s.media));
   const base = 1 - (voice?.wake_sensitivity ?? 0.5);
   const threshold = Math.round((playing ? Math.max(0.2, Math.min(base, base * 0.75)) : base) * 100) / 100;
-  const enabled = !!device && !!voice && voice.display_wake_word !== false && device.config.mic_enabled !== false && !micMuted && !agentVoice && words.length > 0;
-  const label = words.map((w) => `“${WAKE_LABELS[w]}”`).join(" / ");
+  const enabled = !!device && !!voice && voice.display_wake_word !== false && device.config.mic_enabled !== false && !micMuted && !agentVoice && (words.length > 0 || !!wakeName);
+  const label = [...(wakeName ? [wakeName] : []), ...words.map((w) => WAKE_LABELS[w])].map((w) => `“${w}”`).join(" / ");
 
   useEffect(() => voiceListener.subscribe((wake) => set({ wake })), [set]);
 
@@ -246,9 +249,36 @@ export function WakeWord({ lang, send }: { lang: Lang; send: (msg: unknown) => v
     voiceListener.onReport = (event) => send({ type: "wake", ...event });
     voiceListener.onWake = (word) => {
       const id = useDisplay.getState().device?.id;
-      if (id) void runCommand(id, send, { wakeWord: word, chime });
+      if (!id || checking) return;
+      if (!verify) return void runCommand(id, send, { wakeWord: word, chime });
+      // Confirm with the server's speech recognizer: a click, a key or the TV is not "Alexa".
+      const heardAt = performance.now();
+      checking = true;
+      void wakeCheck(id, voiceListener.recentWav(1800), word)
+        .then((r) => {
+          if (r?.match) void runCommand(id, send, { wakeWord: word, chime, prerollMs: Math.min(1800, performance.now() - heardAt + 200) });
+        })
+        .finally(() => (checking = false));
     };
-  }, [send, chime]);
+    voiceListener.onPhrase = (wav, phraseMs) => {
+      const id = useDisplay.getState().device?.id;
+      if (!id || checking || activeCommand || commandRunning) return;
+      const endedAt = performance.now();
+      checking = true;
+      void wakeCheck(id, wav)
+        .then((r) => {
+          if (!r?.match) return;
+          // "Lumi, pon música": Gemini hears the whole phrase (it understands it better than the quick
+          // check). "Lumi": a chime, then listen, keeping what was said while the name was checked.
+          const rest = !!r.rest?.trim();
+          const since = performance.now() - endedAt;
+          void runCommand(id, send, { wakeWord: "name", chime: chime && !rest, prerollMs: Math.min(4800, rest ? phraseMs + since : since) });
+        })
+        .finally(() => (checking = false));
+    };
+  }, [send, chime, verify]);
+
+  useEffect(() => voiceListener.setPhraseSpotting(enabled && !!wakeName), [enabled, wakeName]);
 
   // One hint per state, so you know whether the display is listening.
   const status = useDisplay((s) => s.wake);
@@ -265,6 +295,19 @@ export function WakeWord({ lang, send }: { lang: Lang; send: (msg: unknown) => v
 }
 
 let activeCommand: { stop: () => void } | null = null;
+let checking = false;
+
+/** Ask the server whether a clip is the wake name (or confirms the built-in `word`). */
+async function wakeCheck(deviceId: string, wav: Blob, word?: string): Promise<{ match: boolean; rest?: string } | null> {
+  const form = new FormData();
+  form.append("file", wav, "wake.wav");
+  if (word) form.append("word", word);
+  try {
+    return await api.post<{ match: boolean; rest?: string }>(`/api/assistant/${deviceId}/wake-check`, form);
+  } catch {
+    return word ? { match: true } : null; // server unreachable: trust the wake word model, not a name
+  }
+}
 let commandRunning = false;
 const MAX_TURNS = 8;
 
@@ -289,7 +332,7 @@ function mediaOn(reply: Reply) {
  * With music or a video playing it only keeps listening after a question, and the server is told
  * which turns came without the wake word, so it can ignore words that weren't meant for Lumi.
  */
-async function runCommand(deviceId: string, send: (msg: unknown) => void, opts: { wakeWord?: string; chime?: boolean }) {
+async function runCommand(deviceId: string, send: (msg: unknown) => void, opts: { wakeWord?: string; chime?: boolean; text?: string; prerollMs?: number }) {
   if (activeCommand || commandRunning) return;
   commandRunning = true;
   // No wake word while this display records, thinks or speaks (its own reply must not trigger it).
@@ -298,21 +341,31 @@ async function runCommand(deviceId: string, send: (msg: unknown) => void, opts: 
   const { set, notify } = useDisplay.getState();
   const setLevel = (key: "mic" | "assistant", value: number) => set({ levels: { ...useDisplay.getState().levels, [key]: value } });
   try {
+    // Live conversation (Gemini Live) unless the classic assistant is chosen; falls back to it.
+    if (useDisplay.getState().settings?.voice.conversation_mode !== "classic") {
+      send({ type: "assistant_state", state: "listening", ...(opts.wakeWord ? { wake_word: opts.wakeWord } : {}) });
+      if (opts.chime && opts.wakeWord) voiceListener.chime();
+      const live = await runLive({ prerollMs: opts.prerollMs ?? (opts.wakeWord ? 160 : 0), text: opts.text, register: (h) => (activeCommand = h) });
+      activeCommand = null;
+      if (live) return;
+      opts = { ...opts, chime: false }; // already chimed
+    }
     let expects = false;
     for (let turn = 0; turn < MAX_TURNS; turn++) {
       const first = turn === 0;
       set({ talk: "listening" });
       send({ type: "assistant_state", state: "listening", ...(first && opts.wakeWord ? { wake_word: opts.wakeWord } : {}) });
       if (opts.chime && (first ? !!opts.wakeWord : expects)) voiceListener.chime();
+      const endSilenceMs = useDisplay.getState().settings?.voice.end_silence_ms ?? 1300;
       const rec = voiceListener.record({
         // After the wake word keep the last 0.16 s (people run straight into the command) and let the
         // chime and the end of "…vis" pass before waiting for the command to start.
         prerollMs: first && opts.wakeWord ? 160 : 0,
         endpoint: first
           ? opts.wakeWord
-            ? { ignoreMs: 400, noSpeechMs: 5000 }
-            : undefined
-          : { ignoreMs: expects ? 400 : 200, noSpeechMs: expects ? 8000 : 4000 },
+            ? { ignoreMs: 400, noSpeechMs: 5000, endSilenceMs }
+            : { endSilenceMs }
+          : { ignoreMs: expects ? 400 : 200, noSpeechMs: expects ? 8000 : 4000, endSilenceMs },
         onLevel: (v) => setLevel("mic", v),
       });
       activeCommand = rec;
@@ -346,7 +399,7 @@ async function runCommand(deviceId: string, send: (msg: unknown) => void, opts: 
   }
 }
 
-const END_OF_SPEECH_MS = 800;
+const END_OF_SPEECH_MS = 1300;
 
 async function recordUtterance(
   deviceId: string,
@@ -370,12 +423,13 @@ async function recordUtterance(
   register({ stop: () => recorder.state !== "inactive" && recorder.stop() });
 
   // Energy VAD on the real input: stop after a short silence following speech
-  // (pauses inside a sentence are 0.3–0.6 s, so 0.8 s ends the command without cutting it).
+  // (pauses inside a sentence are 0.3–0.6 s; people thinking mid-sentence pause longer).
   const buf = new Float32Array(analyser.fftSize);
   let floor = -1;
   let speech = false;
   let silentSince = 0;
   const started = performance.now();
+  const endMs = useDisplay.getState().settings?.voice.end_silence_ms ?? END_OF_SPEECH_MS;
   const timer = window.setInterval(() => {
     analyser.getFloatTimeDomainData(buf);
     let sum = 0;
@@ -386,11 +440,11 @@ async function recordUtterance(
     if (floor < 0) floor = lvl;
     if (!speech) floor = floor * 0.9 + lvl * 0.1;
     const now = performance.now();
-    if (lvl > floor + 0.12) {
+    if (lvl > floor + (speech ? 0.07 : 0.12)) {
       speech = true;
       silentSince = now;
     }
-    if ((speech && now - silentSince > END_OF_SPEECH_MS) || now - started > 9000 || (!speech && now - started > 4500)) {
+    if ((speech && now - silentSince > endMs) || now - started > 20000 || (!speech && now - started > 4500)) {
       if (recorder.state !== "inactive") recorder.stop();
     }
   }, 70);

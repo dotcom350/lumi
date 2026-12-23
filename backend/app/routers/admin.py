@@ -827,3 +827,69 @@ async def restore(file: UploadFile = File(...), _: str = Depends(require_admin))
             restored_secrets += 1
     return {"ok": True, "devices": len(data.get("devices", [])), "secrets": restored_secrets,
             "secrets_skipped": len(data.get("secrets", [])) - restored_secrets}
+
+
+# ---------------------------------------------------------------------- skills (webhooks)
+class SkillTest(BaseModel):
+    skill: dict[str, Any]
+    id: str | None = None  # an existing skill: its saved header values are used
+    input: str = ""
+
+
+@router.get("/skills")
+async def list_skills(_: str = Depends(require_admin)) -> list[dict[str, Any]]:
+    return await ctx().skills.list()
+
+
+@router.post("/skills")
+async def create_skill(body: dict[str, Any], _: str = Depends(require_admin)) -> dict[str, Any]:
+    from ..services.skills import SkillIn
+
+    return await ctx().skills.save(_skill_in(body, SkillIn))
+
+
+@router.put("/skills/{skill_id}")
+async def update_skill(skill_id: str, body: dict[str, Any], _: str = Depends(require_admin)) -> dict[str, Any]:
+    from ..services.skills import SkillError, SkillIn
+
+    try:
+        return await ctx().skills.save(_skill_in(body, SkillIn), skill_id)
+    except SkillError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.delete("/skills/{skill_id}")
+async def delete_skill(skill_id: str, _: str = Depends(require_admin)) -> dict[str, Any]:
+    await ctx().skills.delete(skill_id)
+    return {"ok": True}
+
+
+@router.post("/skills/test")
+async def test_skill(body: SkillTest, _: str = Depends(require_admin)) -> dict[str, Any]:
+    """Call the webhook as the assistant would: the answer, its fields (to map) and the mapped result."""
+    from ..services import skills as sk
+
+    data = _skill_in(body.skill, sk.SkillIn)
+    if body.id:
+        saved = await ctx().skills.get(body.id, secrets=True)
+        if saved:
+            data.headers = {k: v or saved["headers"].get(k, "") for k, v in data.headers.items()}
+    started = time.perf_counter()
+    try:
+        answer, status = await sk.call(data, body.input)
+    except sk.SkillError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "status": status, "ms": round((time.perf_counter() - started) * 1000),
+            "data": answer if not isinstance(answer, str) else answer[:5000],
+            "paths": sk.paths(answer) if not isinstance(answer, str) else [],
+            "mapped": sk.map_fields(answer, data.fields) if data.fields and not isinstance(answer, str) else None}
+
+
+def _skill_in(body: dict[str, Any], model: Any) -> Any:
+    from pydantic import ValidationError
+
+    try:
+        return model(**{k: v for k, v in body.items() if k != "id"})
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        raise HTTPException(422, f"{'.'.join(str(x) for x in first['loc'])}: {first['msg']}") from exc

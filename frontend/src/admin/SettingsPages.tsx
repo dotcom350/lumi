@@ -276,7 +276,7 @@ export function VoicePage() {
   const v = settings.voice;
   const toggleWake = (id: string, on: boolean) => {
     const next = on ? [...new Set([...v.wake_words, id])] : v.wake_words.filter((w) => w !== id);
-    update("voice", { wake_words: next.length ? next : ["hey_jarvis"] });
+    update("voice", { wake_words: next.length || v.wake_name.trim() ? next : ["hey_jarvis"] });
   };
 
   return (
@@ -291,9 +291,18 @@ export function VoicePage() {
           checked={v.display_wake_word}
           onChange={(on) => update("voice", { display_wake_word: on })}
         />
+        <Row label="Wake name" hint="Any name or phrase you like (e.g. Lumi, Nova, Oye casa). Say it alone or with the request: “Lumi, pon música”. Checked by this server's own speech recognizer; nothing is sent to the cloud until it hears the name. Empty = only the wake words below.">
+          <Input value={v.wake_name ?? ""} maxLength={40} placeholder="Lumi" onChange={(e) => update("voice", { wake_name: e.target.value })} aria-label="Wake name" />
+        </Row>
         {WAKE_WORDS.map((w) => (
           <ToggleRow key={w.id} label={w.label} checked={v.wake_words.includes(w.id)} onChange={(on) => toggleWake(w.id, on)} />
         ))}
+        <ToggleRow
+          label="Confirm wake words"
+          hint="Double-checks each detection with the speech recognizer (about half a second), so clicks, keyboards or the TV don't wake it."
+          checked={v.wake_verify ?? true}
+          onChange={(on) => update("voice", { wake_verify: on })}
+        />
         <SliderRow label="Sensitivity" value={v.wake_sensitivity} min={0.05} max={0.95} step={0.05} format={(x) => `${Math.round(x * 100)}% (higher triggers more easily)`} onChange={(x) => update("voice", { wake_sensitivity: x })} />
         <Row label="Custom models" hint={v.custom_wake_word_models.join(", ") || "None"} stack>
           <form
@@ -316,11 +325,41 @@ export function VoicePage() {
       </Group>
 
       <Group title="Conversation" footer="Talk to it like any voice assistant: after a reply it keeps listening a few seconds (longer when it asked you something), so you can answer or ask more without the wake word. Tap the microphone to end the conversation.">
+        <SelectRow
+          label="Conversation mode"
+          hint="Live talks like a phone call with Gemini Live: it answers in about a second, you can interrupt it, and it hears when you finish. Needs the Gemini key (Integrations). Classic uses the brain, speech recognition and voice chosen separately."
+          value={v.conversation_mode ?? "live"}
+          options={[{ value: "live", label: "Live (Gemini Live, fastest)" }, { value: "classic", label: "Classic (step by step)" }]}
+          onChange={(x) => update("voice", { conversation_mode: x })}
+        />
+        {(v.conversation_mode ?? "live") === "live" && (
+          <SelectRow
+            label="Live model"
+            value={v.live_model || "auto"}
+            options={[
+              { value: "auto", label: "gemini-4-live (recommended)" },
+              { value: "gemini-3.8-live", label: "gemini-3.8-live" },
+              { value: "gemini-3.1-flash-live-preview", label: "gemini-3.1-flash-live-preview" },
+              { value: "gemini-2.5-flash-native-audio-latest", label: "gemini-2.5-flash-native-audio (most natural voice, slower)" },
+            ]}
+            onChange={(x) => update("voice", { live_model: x === "auto" ? "" : x })}
+          />
+        )}
         <ToggleRow
           label="Keep listening after replies"
           hint="Continue the conversation without saying the wake word again."
           checked={v.follow_up}
           onChange={(on) => update("voice", { follow_up: on })}
+        />
+        <SliderRow
+          label="Wait before answering"
+          hint="Silence that means you finished talking. Raise it if it cuts you off mid-sentence; lower it for snappier replies."
+          value={v.end_silence_ms ?? 1300}
+          min={600}
+          max={4000}
+          step={100}
+          format={(ms) => `${(ms / 1000).toFixed(1)} s`}
+          onChange={(ms) => update("voice", { end_silence_ms: ms })}
         />
         <Row label="Call me" hint="How the assistant addresses you, e.g. señor. Empty = by no title.">
           <Input value={v.user_title} maxLength={40} placeholder="señor" onChange={(e) => update("voice", { user_title: e.target.value })} aria-label="How the assistant addresses you" />
