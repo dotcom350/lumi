@@ -40,7 +40,10 @@ describe("hand poses", () => {
 describe("gestures", () => {
   it("an open hand held still plays / pauses, once", () => {
     const g = new GestureInterpreter();
-    expect(run(g, () => [hand(OPEN)], 0, 3000)).toEqual(["toggle"]);
+    expect(run(g, () => [hand(OPEN)], 0, 2800)).toEqual([]); // not yet: it must be held about 3 seconds
+    expect(g.hold?.kind).toBe("toggle");
+    expect(g.hold!.progress).toBeGreaterThan(0.8);
+    expect(run(g, () => [hand(OPEN)], 2800, 6000)).toEqual(["toggle"]);
   });
 
   it("a swipe skips, and isn't also a pause", () => {
@@ -80,7 +83,7 @@ describe("gestures", () => {
 
   it("two open hands pause everything", () => {
     const g = new GestureInterpreter();
-    expect(run(g, () => [hand(OPEN, { dx: -0.2 }), hand(OPEN, { dx: 0.2 })], 0, 1500)).toEqual(["pause_all"]);
+    expect(run(g, () => [hand(OPEN, { dx: -0.2 }), hand(OPEN, { dx: 0.2 })], 0, 3800)).toEqual(["pause_all"]);
   });
 
   it("index and little finger held toggle night mode, once", () => {

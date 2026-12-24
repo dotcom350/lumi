@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 
 import { nowPlaying, useMediaControl } from "../media";
 import { setNight } from "../NightControl";
-import { type CursorState, type GestureEvent, GestureInterpreter, pinchAmount } from "./hands";
+import { type CursorState, type GestureEvent, GestureInterpreter, type HoldState, pinchAmount } from "./hands";
 import type { HoloHand, HoloSource } from "./HandHologram";
 import { hasCamera, HandTracker } from "./tracker";
 
@@ -38,10 +38,45 @@ function emitter(): HoloSource & { emit: (h: HoloHand[]) => void } {
 }
 const INTERACTIVE = 'button, a[href], [role="button"], [role="slider"], [role="switch"], [role="tab"], input, select, label';
 
-/** Where a tap would land: the button (or link…) under the point, if any. */
-function targetAt(x: number, y: number): HTMLElement | null {
-  const el = document.elementFromPoint(x, y) as HTMLElement | null;
-  return (el?.closest(INTERACTIVE) as HTMLElement | null) ?? null;
+const hit = (x: number, y: number) => ((document.elementFromPoint(x, y) as HTMLElement | null)?.closest(INTERACTIVE) as HTMLElement | null) ?? null;
+const RINGS = [12, 24, 38];
+
+/**
+ * Where a tap would land: the button, slider or link under the point, or else the nearest one a
+ * little way off (small things are hard to hit with a hand in the air), with the point moved onto it.
+ */
+function targetAt(x: number, y: number): { el: HTMLElement; x: number; y: number } | null {
+  const direct = hit(x, y);
+  if (direct) return { el: direct, x, y };
+  let best: { el: HTMLElement; x: number; y: number; d: number } | null = null;
+  for (const r of RINGS) {
+    for (let k = 0; k < 12; k++) {
+      const el = hit(x + Math.cos((k / 12) * Math.PI * 2) * r, y + Math.sin((k / 12) * Math.PI * 2) * r);
+      if (!el) continue;
+      const b = el.getBoundingClientRect();
+      const cx = Math.min(b.right - 2, Math.max(b.left + 2, x));
+      const cy = Math.min(b.bottom - 2, Math.max(b.top + 2, y));
+      const d = Math.hypot(cx - x, cy - y);
+      if (!best || d < best.d) best = { el, x: cx, y: cy, d };
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+const isRange = (el: HTMLElement): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "range";
+
+/** Move a native range input (volume, song position) to where the hand is along it. */
+function setRange(el: HTMLInputElement, x: number) {
+  const b = el.getBoundingClientRect();
+  const min = Number(el.min || 0);
+  const max = Number(el.max || 100);
+  const step = Number(el.step || 1) || 1;
+  const frac = Math.min(1, Math.max(0, (x - b.left) / Math.max(1, b.width)));
+  const v = Math.round((min + frac * (max - min)) / step) * step;
+  if (String(v) === el.value) return;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(el, String(v));
+  el.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 /** The nearest thing under the point that scrolls up and down. */
@@ -98,6 +133,7 @@ export function HandControl() {
 
   const [cursor, setCursor] = useState<CursorState>({ x: 0.5, y: 0.5, visible: false, pressing: false, scrolling: false });
   const [handsIn, setHandsIn] = useState(0);
+  const [hold, setHold] = useState<HoldState | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [taps, setTaps] = useState(0);
 
@@ -146,7 +182,11 @@ export function HandControl() {
       const np = nowPlaying(st.media);
       switch (e.type) {
         case "click":
-          tapAt(e.x * innerWidth, e.y * innerHeight);
+          {
+            const t = targetAt(e.x * innerWidth, e.y * innerHeight);
+            if (t) tapAt(t.x, t.y);
+            else tapAt(e.x * innerWidth, e.y * innerHeight);
+          }
           setTaps((n) => n + 1);
           break;
         case "scroll": {
@@ -237,8 +277,14 @@ export function HandControl() {
         prev.visible === c.visible && prev.pressing === c.pressing && prev.scrolling === c.scrolling && prev.x === c.x && prev.y === c.y ? prev : { ...c },
       );
 
+      // A hold being made (play / pause, back, night): a ring fills until it acts.
+      const h = brain.hold;
+      setHold((prev) =>
+        !h ? null : prev && prev.kind === h.kind && Math.abs(prev.progress - h.progress) < 0.02 ? prev : { ...h },
+      );
+
       // What a pinch would tap lights up.
-      setHover(c.visible && !c.scrolling ? targetAt(px, py) : null);
+      setHover(sliding ?? (c.visible && !c.scrolling ? (targetAt(px, py)?.el ?? null) : null));
 
       // The hands in view, for the hologram (smoothed: the camera's points shiver a little).
       const next = hands.map((h, i) =>
@@ -257,14 +303,22 @@ export function HandControl() {
 
       // A pinch on a slider (the reading's timeline): hold and move to drag it, as with a finger.
       if (c.pressing && !wasPressing) {
-        const el = (document.elementFromPoint(px, py)?.closest('[role="slider"]') as HTMLElement | null) ?? null;
-        if (el) {
+        // the slider under the hand, or the nearest one just off it (they are thin)
+        const t = targetAt(px, py);
+        const el = t && (t.el.matches('[role="slider"]') || isRange(t.el)) ? t.el : null;
+        if (el && t) {
           sliding = el;
-          pointer(el, "pointerdown", px, py, 1);
+          pointer(el, "pointerdown", t.x, t.y, 1);
+          if (isRange(el)) setRange(el, t.x);
         }
       }
       let slid = false;
-      if (sliding && c.pressing) pointer(sliding, "pointermove", px, py, 1);
+      if (sliding && c.pressing) {
+        const b = sliding.getBoundingClientRect();
+        const y = Math.min(b.bottom - 2, Math.max(b.top + 2, py)); // stays on the track
+        pointer(sliding, "pointermove", px, y, 1);
+        if (isRange(sliding)) setRange(sliding, px);
+      }
       if (sliding && !c.pressing) {
         pointer(sliding, "pointerup", px, py, 0);
         sliding = null;
@@ -332,6 +386,9 @@ export function HandControl() {
           <HandHologram source={holo} dim={false} />
         </Suspense>
       )}
+      <AnimatePresence>
+        {hold && <HoldRing key={hold.kind} hold={hold} es={es} />}
+      </AnimatePresence>
       <AnimatePresence>
         {toast && (
           <motion.div
@@ -500,8 +557,8 @@ export function GestureBadge() {
                 <ul className="mt-4 space-y-1 text-xs leading-relaxed text-white/55">
                   <li>{es ? "Un dedo arriba: apuntar. Pellizco: tocar. Pellizco y mover: desplazar textos o la línea de tiempo." : "One finger up: point. Pinch: tap. Pinch and move: scroll text or drag the timeline."}</li>
                   <li>{es ? "Saludar con la mano: Nova te escucha." : "Wave your hand: Nova listens."}</li>
-                  <li>{es ? "Mano abierta quieta: pausa la música. Deslizar: siguiente o anterior." : "Open hand still: pause music. Swipe: next or previous."}</li>
-                  <li>{es ? "Pulgar arriba o abajo: volumen. Dos manos abiertas: pausa todo." : "Thumb up or down: volume. Both hands open: pause all."}</li>
+                  <li>{es ? "Mano abierta quieta unos 3 segundos (se llena un anillo): pausa o reproduce. Deslizar: siguiente o anterior." : "Open hand held still about 3 seconds (a ring fills): pause or play. Swipe: next or previous."}</li>
+                  <li>{es ? "Pulgar arriba o abajo: volumen. Dos manos abiertas 3 segundos: pausa todo." : "Thumb up or down: volume. Both hands open for 3 seconds: pause all."}</li>
                   <li>{es ? "Índice y meñique arriba, mantenido: modo noche." : "Index and little finger up, held: night mode."}</li>
                 </ul>
               </>
@@ -510,5 +567,61 @@ export function GestureBadge() {
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+/** The ring that fills while a hand holds a gesture; at full it acts (and bursts away). */
+function HoldRing({ hold, es }: { hold: HoldState; es: boolean }) {
+  const playing = useDisplay((s) => mediaPlaying(s.media));
+  const R = 44;
+  const C = 2 * Math.PI * R;
+  const icon =
+    hold.kind === "back" ? <Undo2 /> : hold.kind === "night" ? <Moon /> : hold.kind === "pause_all" || playing ? <Pause /> : <Play />;
+  const label =
+    hold.kind === "back"
+      ? es ? "Volver" : "Back"
+      : hold.kind === "night"
+        ? es ? "Modo noche" : "Night mode"
+        : hold.kind === "pause_all"
+          ? es ? "Pausar todo" : "Pause all"
+          : playing
+            ? es ? "Mantén para pausar" : "Hold to pause"
+            : es ? "Mantén para reproducir" : "Hold to play";
+  return (
+    <motion.div
+      className="pointer-events-none fixed z-[81] flex flex-col items-center"
+      style={{ left: hold.x * innerWidth, top: hold.y * innerHeight, x: "-50%", y: "-50%" }}
+      initial={{ opacity: 0, scale: 0.7 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: hold.progress > 0.9 ? 1.5 : 0.8 }}
+      transition={{ type: "spring", stiffness: 320, damping: 26 }}
+      aria-hidden
+    >
+      <div className="relative grid h-28 w-28 place-items-center rounded-full bg-black/30 backdrop-blur-xl ">
+        <svg className="absolute inset-0 -rotate-90" viewBox="0 0 100 100">
+          <circle cx="50" cy="50" r={R} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="5" />
+          <circle
+            cx="50"
+            cy="50"
+            r={R}
+            fill="none"
+            stroke="url(#hold-grad)"
+            strokeWidth="5"
+            strokeLinecap="round"
+            strokeDasharray={C}
+            strokeDashoffset={C * (1 - Math.min(1, hold.progress))}
+            style={{ transition: "stroke-dashoffset 120ms linear", filter: "drop-shadow(0 0 6px rgba(140,210,255,0.9))" }}
+          />
+          <defs>
+            <linearGradient id="hold-grad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#7dd3fc" />
+              <stop offset="100%" stopColor="#c4b5fd" />
+            </linearGradient>
+          </defs>
+        </svg>
+        <span className="text-white [&>svg]:h-9 [&>svg]:w-9">{icon}</span>
+      </div>
+      <span className="mt-2 rounded-full bg-black/35 px-3 py-1 text-sm text-white/90 backdrop-blur-xl">{label}</span>
+    </motion.div>
   );
 }

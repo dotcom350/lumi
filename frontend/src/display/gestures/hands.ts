@@ -45,6 +45,16 @@ export type GestureEvent =
   | { type: "night" }
   | { type: "wake" };
 
+/** A hold in progress, for the ring that fills on screen until it acts. */
+export interface HoldState {
+  kind: "toggle" | "pause_all" | "back" | "night";
+  /** 0 … 1 (acts at 1). */
+  progress: number;
+  /** Where to draw it, 0–1 of the screen. */
+  x: number;
+  y: number;
+}
+
 export interface CursorState {
   /** 0–1 of the screen (already mirrored: move your hand right, the cursor goes right). */
   x: number;
@@ -130,8 +140,11 @@ export class OneEuro {
   }
 }
 
-const HOLD_TOGGLE_MS = 650;
-const HOLD_BOTH_MS = 450;
+// Play / pause by hand only after it is held there a good while (a ring fills meanwhile): a hand
+// passing by, or raised to wave, mustn't stop the music.
+const HOLD_TOGGLE_MS = 3000;
+const HOLD_BOTH_MS = 3000;
+const HOLD_SHOW_MS = 350; // the ring appears once a hold has lasted this long
 const HOLD_FIST_MS = 900;
 const HOLD_THUMB_MS = 450;
 const THUMB_REPEAT_MS = 650;
@@ -139,7 +152,7 @@ const SWIPE_WINDOW_MS = 320;
 const SWIPE_MIN = 0.2; // of the camera's width
 const SWIPE_CONFIRM_MS = 300; // a swipe waits this long: if the hand turns back, it was a wave
 const WAVE_LEG = 0.035; // each side-to-side movement of a wave, at least (of the camera's width)
-const WAVE_TURNS = 3; // direction changes…
+const WAVE_TURNS = 2; // direction changes…
 const WAVE_MS = 1600; // …within this long
 const STILL_MAX = 0.045; // how much an open hand may drift and still count as held still
 const COOLDOWN_MS = 1200;
@@ -152,6 +165,9 @@ export class GestureInterpreter {
   /** Where the pointer sits: the index fingertip, or the middle of the hand (steadier). */
   anchor: "index" | "palm" = "index";
   cursor: CursorState = { x: 0.5, y: 0.5, visible: false, pressing: false, scrolling: false };
+  /** The hold being made, if any. */
+  hold: HoldState | null = null;
+  private stillFrom: { t: number; x: number; y: number } | null = null;
 
   private fx = new OneEuro();
   private fy = new OneEuro();
@@ -175,10 +191,13 @@ export class GestureInterpreter {
   frame(hands: Hand[], t: number): GestureEvent[] {
     const out: GestureEvent[] = [];
     if (hands.length) this.lastSeen = t;
+    this.hold = null;
 
     // Two open hands: pause everything.
     if (hands.length >= 2 && hands.every((h) => pose(h) === "open")) {
       this.settle("both", t);
+      this.showHold("both", "pause_all", t, HOLD_BOTH_MS, toScreen({ x: (hands[0].landmarks[9].x + hands[1].landmarks[9].x) / 2, y: (hands[0].landmarks[9].y + hands[1].landmarks[9].y) / 2 }));
+      this.stillFrom = null;
       if (this.held("both", t, HOLD_BOTH_MS)) out.push({ type: "pause_all" });
       this.hideCursor();
       return out;
@@ -271,15 +290,25 @@ export class GestureInterpreter {
         }
         this.pendingSwipe = null;
       }
-      const span = this.palm.filter((s) => t - s.t <= HOLD_TOGGLE_MS);
-      const still =
-        span.length >= 3 &&
-        Math.max(...span.map((s) => s.x)) - Math.min(...span.map((s) => s.x)) < STILL_MAX &&
-        Math.max(...span.map((s) => s.y)) - Math.min(...span.map((s) => s.y)) < STILL_MAX;
-      if (still && !this.pendingSwipe && t - this.lastSwipe > COOLDOWN_MS && this.held("open", t, HOLD_TOGGLE_MS)) out.push({ type: "toggle" });
+      // Held still: the hold counts from when the hand stopped moving (any movement starts it over).
+      const at = this.palm[this.palm.length - 1] ?? { t, x: 1 - c.x, y: c.y }; // (just cleared by a swipe or wave)
+      const busy = !!this.pendingSwipe || t - this.lastSwipe <= COOLDOWN_MS || t - this.lastWave <= COOLDOWN_MS || t - this.lastAction < COOLDOWN_MS;
+      if (busy || !this.stillFrom || Math.hypot(at.x - this.stillFrom.x, at.y - this.stillFrom.y) > STILL_MAX) this.stillFrom = { t, x: at.x, y: at.y };
+      const heldFor = t - this.stillFrom.t;
+      if (!this.fired.has("open")) {
+        if (heldFor >= HOLD_TOGGLE_MS) {
+          out.push({ type: "toggle" });
+          this.fired.add("open");
+          this.lastAction = t;
+        } else if (heldFor >= HOLD_SHOW_MS) {
+          const where = toScreen(c);
+          this.hold = { kind: "toggle", progress: heldFor / HOLD_TOGGLE_MS, x: where.x, y: where.y };
+        }
+      }
     } else {
       this.palm = [];
       this.pendingSwipe = null;
+      this.stillFrom = null;
     }
 
     // Thumb up / down: volume, repeating while held
@@ -289,6 +318,8 @@ export class GestureInterpreter {
     }
 
     // Fist held: back
+    if (now === "fist" && hand) this.showHold("fist", "back", t, HOLD_FIST_MS, toScreen(hand.landmarks[9]));
+    if (now === "rock" && hand) this.showHold("rock", "night", t, HOLD_FIST_MS, toScreen(hand.landmarks[9]));
     if (now === "fist" && this.held("fist", t, HOLD_FIST_MS)) out.push({ type: "back" });
 
     // Index and little finger held: night mode on / off
@@ -323,6 +354,12 @@ export class GestureInterpreter {
   }
 
   /** True once, when the current pose has been held `ms` (and not too soon after another action). */
+  private showHold(name: string, kind: HoldState["kind"], t: number, ms: number, at: { x: number; y: number }) {
+    if (this.fired.has(name) || t - this.lastAction < COOLDOWN_MS) return;
+    const since = t - this.poseSince;
+    if (since >= HOLD_SHOW_MS * Math.min(1, ms / HOLD_TOGGLE_MS) && since < ms) this.hold = { kind, progress: since / ms, x: at.x, y: at.y };
+  }
+
   private held(name: string, t: number, ms: number) {
     if ((this.poseNow as string) !== name || this.fired.has(name)) return false;
     if (t - this.poseSince < ms || t - this.lastAction < COOLDOWN_MS) return false;

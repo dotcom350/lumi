@@ -181,7 +181,7 @@ function DeviceCard({ device, onChange, onSecret }: { device: Device; onChange: 
           <p className="text-[15px]">Hand gestures</p>
           <p className="text-xs text-muted-foreground">
             Uses the display's front camera, on the device only (no video leaves it). One finger up: cursor · pinch: tap · pinch and move: scroll or drag the timeline ·
-            two fingers: scroll · open hand still: play/pause, swipe: next/previous · both hands open: pause all · thumb up/down: volume · fist held: back ·
+            two fingers: scroll · open hand held still ~3 s: play/pause, swipe: next/previous · both hands open ~3 s: pause all · thumb up/down: volume · fist held: back ·
             index and little finger held: night mode · wave: talk to the assistant.
           </p>
         </div>

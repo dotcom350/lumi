@@ -2,7 +2,9 @@
  * Your hand on screen as a hologram: a volumetric hand (fingers and palm with thickness, following
  * the camera's 3D points, so it turns and bends with yours) in a glass-like material with glowing
  * blue, white and violet edges, brighter creases at the joints, light particles drifting from the
- * fingertips and a burst at the index tip when you pinch. The index tip is the pointer.
+ * fingertips and a burst at the index tip when you pinch. The index tip is the pointer. Inside, the
+ * background is frosted (blurred), and the hand is drawn from behind, as you see your own hand
+ * facing the screen: nails, knuckles, tendons and the wrist.
  *
  * Loaded only on displays with hand gestures on (three.js is large).
  */
@@ -118,6 +120,95 @@ function glowTexture(): THREE.Texture {
   return t;
 }
 
+type P2 = [number, number];
+
+/** Convex hull, counter-clockwise (so the shapes of one path add up under the nonzero rule). */
+function hull(points: P2[]): P2[] {
+  const pts = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o: P2, a: P2, b: P2) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: P2[] = [];
+  for (const q of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
+    lower.push(q);
+  }
+  const upper: P2[] = [];
+  for (const q of pts.reverse()) {
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
+    upper.push(q);
+  }
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+const disc = (c: P2, r: number, n = 14): P2[] =>
+  Array.from({ length: n }, (_, k) => [c[0] + Math.cos((k / n) * Math.PI * 2) * r, c[1] + Math.sin((k / n) * Math.PI * 2) * r]);
+const poly = (pts: P2[]) => "M" + pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join("L") + "Z";
+
+/**
+ * The hand seen from behind, flat on the screen: its silhouette (for the frosted glass behind the
+ * hologram) and the details of the back of a hand: nails, knuckles, the tendons and the wrist.
+ */
+export function backOfHand(hand: HoloHand): { shape: string; nails: string; lines: string } {
+  const p = hand.pts.map((q): P2 => [q.x, q.y]);
+  const d3 = (a: number, b: number) => Math.hypot(hand.pts[a].x - hand.pts[b].x, hand.pts[a].y - hand.pts[b].y, hand.pts[a].z - hand.pts[b].z);
+  const size = Math.max(20, d3(0, 9));
+  const lerp = (a: P2, b: P2, t: number): P2 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  const shapes: P2[][] = [];
+  const capsule = (a: P2, b: P2, ra: number, rb: number) => shapes.push(hull([...disc(a, ra), ...disc(b, rb)]));
+  FINGERS.forEach((chain, f) => {
+    const [base, top] = RADII[f];
+    for (let k = 0; k < 3; k++) capsule(p[chain[k]], p[chain[k + 1]], (base + ((top - base) * k) / 3) * size, (base + ((top - base) * (k + 1)) / 3) * size);
+  });
+  capsule(p[0], p[1], 0.2 * size, 0.18 * size);
+  shapes.push(hull(PALM.flatMap((i) => disc(p[i], (i === 0 ? 0.08 : 0.03) * size, 10))));
+  // the wrist, going on past the bottom of the hand
+  const wrist = lerp(p[0], p[9], -0.42);
+  capsule(p[0], wrist, 0.3 * size, 0.27 * size);
+
+  // nails: on the last bone of each finger, on its back
+  let nails = "";
+  FINGERS.forEach((chain, f) => {
+    const a = p[chain[2]];
+    const b = p[chain[3]];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len < 4) return; // finger pointing at the screen: its nail is hidden
+    const ux = (b[0] - a[0]) / len;
+    const uy = (b[1] - a[1]) / len;
+    const w = RADII[f][1] * size * 0.62;
+    const c = lerp(a, b, 0.66);
+    const h = Math.min(len * 0.36, w * 1.5);
+    const pts: P2[] = Array.from({ length: 16 }, (_, k) => {
+      const t = (k / 16) * Math.PI * 2;
+      // a rounded rectangle-ish ellipse: flatter at the cuticle end
+      const along = Math.sin(t) * h * (Math.sin(t) < 0 ? 0.85 : 1);
+      const across = Math.cos(t) * w;
+      return [c[0] + ux * along - uy * across, c[1] + uy * along + ux * across];
+    });
+    nails += poly(pts);
+  });
+
+  // tendons from the wrist fanning out to the knuckles, and a curve over each knuckle
+  let lines = "";
+  const root = lerp(p[0], p[9], 0.12);
+  for (const k of [5, 9, 13, 17]) {
+    const from = lerp(root, p[k], 0.22);
+    const to = lerp(root, p[k], 0.86);
+    const mid = lerp(from, to, 0.5);
+    lines += `M${from[0].toFixed(1)} ${from[1].toFixed(1)}Q${mid[0].toFixed(1)} ${mid[1].toFixed(1)} ${to[0].toFixed(1)} ${to[1].toFixed(1)}`;
+    const next = p[k + 1];
+    const len = Math.hypot(next[0] - p[k][0], next[1] - p[k][1]) || 1;
+    const nx = -(next[1] - p[k][1]) / len;
+    const ny = (next[0] - p[k][0]) / len;
+    const r = 0.09 * size;
+    const c = lerp(p[k], next, 0.08);
+    lines += `M${(c[0] - nx * r).toFixed(1)} ${(c[1] - ny * r).toFixed(1)}Q${(c[0] + ((next[0] - p[k][0]) / len) * r * 0.9).toFixed(1)} ${(c[1] + ((next[1] - p[k][1]) / len) * r * 0.9).toFixed(1)} ${(c[0] + nx * r).toFixed(1)} ${(c[1] + ny * r).toFixed(1)}`;
+  }
+  // the wrist bone bump
+  const wn = lerp(p[0], wrist, 0.35);
+  lines += `M${(wn[0] - 0.12 * size).toFixed(1)} ${wn[1].toFixed(1)}h${(0.06 * size).toFixed(1)}`;
+
+  return { shape: shapes.map(poly).join(""), nails, lines };
+}
+
 /** One drawn hand: a tapered tube per finger bone, a sphere per joint, a solid palm. */
 class HandMesh {
   group = new THREE.Group();
@@ -154,6 +245,12 @@ class HandMesh {
     const root = new THREE.Mesh(thumbRoot, material);
     this.group.add(root);
     this.bones.push({ mesh: root, a: 0, b: 1, r0: 0.2, r1: 0.18 });
+    // the wrist, past the bottom of the hand (point 21, made up in update)
+    const wristGeo = new THREE.CylinderGeometry(0.9, 1, 1, 20, 1, true);
+    wristGeo.translate(0, 0.5, 0);
+    const wrist = new THREE.Mesh(wristGeo, mats.palm);
+    this.group.add(wrist);
+    this.bones.push({ mesh: wrist, a: 0, b: 21, r0: 0.3, r1: 0.27 });
 
     this.palm = new THREE.Mesh(new THREE.BufferGeometry(), mats.palm);
     this.group.add(this.palm);
@@ -165,6 +262,7 @@ class HandMesh {
   update(hand: HoloHand) {
     const p = hand.pts.map((q) => new THREE.Vector3(q.x, -q.y, -q.z));
     const size = Math.max(20, p[0].distanceTo(p[9]));
+    p[21] = p[0].clone().lerp(p[9], -0.42);
     const up = new THREE.Vector3(0, 1, 0);
     for (const b of this.bones) {
       const a = p[b.a];
@@ -214,6 +312,8 @@ class HandMesh {
 
 export default function HandHologram({ source, dim }: { source: HoloSource; dim: boolean }) {
   const host = useRef<HTMLDivElement>(null);
+  const glass = useRef<HTMLDivElement>(null);
+  const svg = useRef<SVGSVGElement>(null);
   const dimRef = useRef(dim);
   dimRef.current = dim;
 
@@ -315,6 +415,19 @@ export default function HandHologram({ source, dim }: { source: HoloSource; dim:
       material.uniforms.uAlpha.value += ((dimRef.current ? 0.45 : 1) - material.uniforms.uAlpha.value) * 0.1;
       if (changed) {
         changed = false;
+        // the frosted glass inside the hand, and the back-of-hand details over it
+        const backs = latest.slice(0, 2).map(backOfHand);
+        const clip = backs.map((b) => b.shape).join("");
+        if (glass.current) {
+          glass.current.style.clipPath = clip ? `path(nonzero, "${clip}")` : "path('M0 0Z')";
+          glass.current.style.opacity = dimRef.current ? "0.5" : "1";
+        }
+        if (svg.current) {
+          const [nails, lines] = svg.current.children as unknown as SVGPathElement[];
+          nails.setAttribute("d", backs.map((b) => b.nails).join(""));
+          lines.setAttribute("d", backs.map((b) => b.lines).join(""));
+          svg.current.style.opacity = dimRef.current ? "0.45" : "1";
+        }
         hands.forEach((mesh, i) => {
           const h = latest[i];
           mesh.show(!!h);
@@ -382,5 +495,19 @@ export default function HandHologram({ source, dim }: { source: HoloSource; dim:
     };
   }, [source]);
 
-  return <div ref={host} className="pointer-events-none fixed inset-0 z-[78]" aria-hidden />;
+  return (
+    <div className="pointer-events-none fixed inset-0 z-[78]" aria-hidden>
+      {/* frosted glass: the background blurred and darkened inside the hand only */}
+      <div
+        ref={glass}
+        className="absolute inset-0 bg-slate-900/35 backdrop-blur-xl backdrop-saturate-150"
+        style={{ clipPath: "path('M0 0Z')", transition: "opacity 300ms" }}
+      />
+      <div ref={host} className="absolute inset-0" />
+      <svg ref={svg} className="absolute inset-0 h-full w-full" style={{ filter: "drop-shadow(0 0 4px rgba(150,220,255,0.8))" }}>
+        <path fill="rgba(200,235,255,0.14)" stroke="rgba(225,245,255,0.85)" strokeWidth={1.4} />
+        <path fill="none" stroke="rgba(190,170,255,0.45)" strokeWidth={1.3} strokeLinecap="round" />
+      </svg>
+    </div>
+  );
 }
