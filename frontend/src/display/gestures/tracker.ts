@@ -38,6 +38,30 @@ export async function hasCamera(): Promise<boolean> {
   }
 }
 
+/** getUserMedia with a time limit; a stream that arrives too late is closed at once. */
+function askCamera(constraints: MediaStreamConstraints, ms: number): Promise<MediaStream> {
+  return new Promise((resolve, reject) => {
+    let late = false;
+    const timer = window.setTimeout(() => {
+      late = true;
+      const e = new Error(`no answer in ${ms / 1000} s`);
+      e.name = "Timeout";
+      reject(e);
+    }, ms);
+    navigator.mediaDevices.getUserMedia(constraints).then(
+      (s) => {
+        clearTimeout(timer);
+        if (late) s.getTracks().forEach((t) => t.stop());
+        else resolve(s);
+      },
+      (e) => {
+        clearTimeout(timer);
+        if (!late) reject(e);
+      },
+    );
+  });
+}
+
 export class HandTracker {
   private stream: MediaStream | null = null;
   private video: HTMLVideoElement | null = null;
@@ -58,11 +82,11 @@ export class HandTracker {
 
   async start(): Promise<void> {
     this.stopped = false;
-    this.stage = "opening camera";
     await this.openCamera();
     if (this.stopped) return this.stop();
     this.stage = "loading model";
     await this.buildModel(false);
+    if (this.stopped) return;
     this.stage = "running";
     if (this.stopped) return this.stop();
     this.lastHands = performance.now();
@@ -71,10 +95,27 @@ export class HandTracker {
 
   /** The camera; if its stream ends (Windows suspends it, another app takes it), it's opened again. */
   private async openCamera(): Promise<void> {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 } },
-      audio: false,
-    });
+    // Asking for the camera can hang (a camera just released, a busy driver): give up after a while
+    // and ask again, the last times with the plainest request.
+    const tries: MediaStreamConstraints[] = [
+      { video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 } }, audio: false },
+      { video: true, audio: false },
+      { video: true, audio: false },
+    ];
+    let stream: MediaStream | null = null;
+    let lastError: unknown = null;
+    for (let i = 0; i < tries.length && !stream && !this.stopped; i++) {
+      this.stage = `opening camera (try ${i + 1})`;
+      try {
+        stream = await askCamera(tries[i], 10_000);
+      } catch (e) {
+        lastError = e;
+        this.stats.lastError = `camera: ${(e as Error).name} ${(e as Error).message}`.slice(0, 160);
+        if ((e as Error).name === "NotAllowedError") throw e; // no permission: asking again won't help
+        await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
+      }
+    }
+    if (!stream) throw lastError ?? new Error("camera unavailable");
     if (this.stopped) return stream.getTracks().forEach((t) => t.stop());
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = stream;

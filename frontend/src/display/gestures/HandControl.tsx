@@ -368,7 +368,10 @@ export function HandControl({ send }: { send?: (msg: unknown) => void }) {
 
     let statsTimer = 0;
     let stuckTimer = 0;
-    void (async () => {
+    // Start a moment after the page settles: the language and the device arrive just after loading
+    // and restart this; opening the camera, closing it and opening it again at once can hang it.
+    const startTimer = window.setTimeout(() => void begin(), 1200);
+    const begin = async () => {
       sendRef.current?.({ type: "gestures", event: "starting", lastError: navigator.userAgent.slice(0, 160) });
       if (!(await hasCamera())) {
         sendRef.current?.({ type: "gestures", event: "no_camera" });
@@ -382,6 +385,7 @@ export function HandControl({ send }: { send?: (msg: unknown) => void }) {
       try {
         await tracker.start();
         clearInterval(stuckTimer);
+        if (cancelled) return; // started again meanwhile: that one reports
         report("started", { ...tracker.takeStats(), gpu: webglRenderer() });
         statsTimer = window.setInterval(() => report("stats", { ...tracker.takeStats() }), 15_000);
         if (!cancelled) {
@@ -406,10 +410,11 @@ export function HandControl({ send }: { send?: (msg: unknown) => void }) {
             "error",
           );
       }
-    })();
+    };
 
     return () => {
       cancelled = true;
+      clearTimeout(startTimer);
       clearInterval(statsTimer);
       clearInterval(stuckTimer);
       tracker.stop();
