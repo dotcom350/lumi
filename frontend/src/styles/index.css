@@ -180,12 +180,13 @@
   }
 }
 
-/* Lightweight visual mode: no backdrop filters, solid translucent fills */
+/* Lightweight visual mode: a cheaper blur (no refraction, no saturation pass) and a darker fill,
+   but everything laid over the screen is still frosted, never see-through. */
 .lite .glass,
 .lite .glass-refract {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  background: rgb(28 28 32 / 0.72);
+  -webkit-backdrop-filter: blur(14px) !important;
+  backdrop-filter: blur(14px) !important;
+  background: rgb(28 28 32 / 0.55);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
 }
 /* Light appearance for the glass (light theme) */

@@ -51,7 +51,10 @@ export function AssistantOverlay({ lang }: { lang: Lang }) {
           role="status"
           aria-live="polite"
         >
-          <div className="absolute inset-x-0 bottom-0 -z-10 h-[45vh] bg-gradient-to-t from-black/55 to-transparent" />
+          <div
+            className="absolute inset-x-0 bottom-0 -z-10 h-[45vh] bg-gradient-to-t from-black/45 to-transparent backdrop-blur-xl"
+            style={{ maskImage: "linear-gradient(to top, black 55%, transparent)", WebkitMaskImage: "linear-gradient(to top, black 55%, transparent)" }}
+          />
           {caption && (
             <Glass strong className="pointer-events-auto max-w-[min(44rem,calc(100vw-2rem))] rounded-[1.75rem] px-6 py-4 text-center text-[clamp(1.05rem,2.6vmin,1.6rem)] font-medium leading-snug text-white">
               {assistant.state === "speaking" || assistant.state === "responded" ? (
@@ -412,8 +415,9 @@ async function runCommand(deviceId: string, send: (msg: unknown) => void, opts: 
       if (reply?.end) break;
       const followUp = useDisplay.getState().settings?.voice.follow_up !== false && voiceListener.live;
       // No reply: noise, or words that weren't for Lumi (a video, people talking). End quietly.
-      if (!reply?.reply || !followUp) break;
-      expects = !!reply.expects_reply;
+      expects = !!reply?.expects_reply;
+      // Off: only its name starts a new request; an answer to its question needs no name.
+      if (!reply?.reply || (!followUp && !(expects && voiceListener.live))) break;
       if (!expects && mediaOn(reply)) break;
     }
     send({ type: "assistant_state", state: "idle" });

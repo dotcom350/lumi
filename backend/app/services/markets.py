@@ -118,6 +118,20 @@ def _downsample(points: list[tuple[float, float]], n: int = MAX_POINTS) -> list[
     return [points[round(i * step)] for i in range(n)]
 
 
+_MONTHS_ES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+def _parse_day(date: str | None) -> dt.datetime | None:
+    """"2026-12-15" -> that day (UTC midnight); anything else -> None."""
+    if not date:
+        return None
+    try:
+        d = dt.date.fromisoformat(str(date).strip()[:10])
+    except ValueError:
+        return None
+    return dt.datetime(d.year, d.month, d.day, tzinfo=dt.timezone.utc)
+
+
 def range_label(rng: str, lang: str) -> str:
     es = lang == "es"
     return {"1h": "1 h", "24h": "24 h", "7d": "7 días" if es else "7 days", "1m": "1 mes" if es else "1 month",
@@ -330,12 +344,20 @@ class MarketService:
 
     # ------------------------------------------------------------------ public
     async def panel(self, asset: str, quote: str | None = None, rng: str | None = None, compare: str | None = None,
-                    focus: str | None = None, market: str | None = None, lang: str = "es") -> dict[str, Any]:
+                    focus: str | None = None, market: str | None = None, lang: str = "es", date: str | None = None) -> dict[str, Any]:
         spec = plan(asset, quote, market)
         default = {"crypto": "24h", "cuba": "7d", "forex": "1m"}[spec["market"]]
         rng = rng if rng in RANGES else default
         if focus == "yesterday" and rng == "1h":
             rng = "24h"
+        when = _parse_day(date)
+        if when:  # a past day: a range that reaches back to it
+            ago = (dt.datetime.now(dt.timezone.utc) - when).total_seconds() / 86400
+            if ago > 370:
+                raise MarketError("I only have about a year of history")
+            need = "24h" if ago <= 1 else "7d" if ago <= 6.5 else "1m" if ago <= 29 else "1y"
+            if RANGES.index(need) > RANGES.index(rng):
+                rng = need
         main = await self._fetch(spec, rng, lang)
         rng = main.get("range_used", rng)
         series = main["series"]
@@ -355,7 +377,7 @@ class MarketService:
             "stats": main["stats"], "source": main["source"], "source_label": main.get("source_label"),
             "updated": main.get("updated"), "trend": {k: v for k, v in tr.items() if k != "highlights"},
             "highlights": tr["highlights"] if focus == "trend" else [], "focus": focus or "", "lang": lang,
-            "query": {"asset": asset, "quote": quote, "compare": compare, "market": market},
+            "query": {"asset": asset, "quote": quote, "compare": compare, "market": market, "date": date},
         }
         if compare:
             try:
@@ -369,6 +391,13 @@ class MarketService:
                                     "yesterday": {"t": other["yesterday"][0], "v": other["yesterday"][1]} if other.get("yesterday") else None}
             except MarketError as exc:
                 log.info("market compare %s failed: %s", compare, exc)
+        if when and series:
+            t = when.timestamp() * 1000 + 12 * 3_600_000  # midday of that day
+            near = _closest(series, t)
+            if near and abs(near[0] - t) <= 2.5 * 86_400_000:
+                day = dt.datetime.fromtimestamp(near[0] / 1000, dt.timezone.utc)
+                label = f"{day.day} {_MONTHS_ES[day.month - 1]}" if lang == "es" else day.strftime("%b %-d")
+                panel["point"] = {"t": near[0], "v": near[1], "label": label, "date": day.date().isoformat()}
         if spec["market"] == "cuba":
             panel["banks"] = main.get("banks")
         return panel
@@ -388,6 +417,12 @@ class MarketService:
         }
         if panel.get("yesterday"):
             out["yesterday"] = r(panel["yesterday"]["v"])
+        if panel.get("point"):
+            p = panel["point"]
+            out["on_date"] = {"date": p["date"], "price": r(p["v"]),
+                              "change_since_then_pct": r(_pct(panel["price"], p["v"]))}
+        elif panel.get("query", {}).get("date"):
+            out["on_date"] = "No data point for that day in the history."
         tr = panel.get("trend") or {}
         if tr:
             out["trend"] = {"direction": tr.get("direction"), "high": r(tr.get("high")), "low": r(tr.get("low")),

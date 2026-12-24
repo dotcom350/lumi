@@ -169,9 +169,8 @@ function FullScreen({ timers, now, lang, h24, onClose }: { timers: Timer[]; now:
   return (
     <motion.div
       className="fixed inset-0 z-[65] flex flex-col text-white"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
+      exit={{ opacity: 1 }}
+      transition={{ duration: 0.6 }}
       role="dialog"
       aria-label={es(lang) ? "Temporizadores" : "Timers"}
     >
@@ -277,9 +276,8 @@ function Ringing({ timer, lang, h24 }: { timer: Timer; lang: Lang; h24: boolean 
   return (
     <motion.div
       className="fixed inset-0 z-[70] grid place-items-center"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
+      exit={{ opacity: 1 }}
+      transition={{ duration: 0.6 }}
       role="alertdialog"
       aria-label={alarm ? "Alarm" : "Timer"}
       onClick={stop}

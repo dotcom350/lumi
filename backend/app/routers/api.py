@@ -64,15 +64,16 @@ async def weather(_: Principal = Depends(require_device_or_admin)) -> dict[str, 
 
 @router.get("/market")
 async def market(asset: str, quote: str | None = None, range: str | None = None, compare: str | None = None,  # noqa: A002
-                 focus: str | None = None, market: str | None = None,
-                 _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+                 focus: str | None = None, market: str | None = None, date: str | None = None,
+                 lang: str | None = None, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
     """Market View data for a tap on the display (another range, say); the assistant sends the same by voice."""
     from ..services.markets import MarketError
 
     c = ctx()
-    lang = (await c.store.get()).general.language
+    # The panel's own language (it came from what was said), else the settings'.
+    lang = lang or (await c.store.get()).general.language
     try:
-        return await c.assistant.markets.panel(asset, quote, range, compare, focus, market, lang="es" if lang == "es" else "en")
+        return await c.assistant.markets.panel(asset, quote, range, compare, focus, market, lang="es" if lang == "es" else "en", date=date)
     except MarketError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

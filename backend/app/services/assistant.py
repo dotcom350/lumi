@@ -163,7 +163,7 @@ TOOLS: list[dict[str, Any]] = [
                 "exchange rates of every currency elTOQUE follows (USD, EUR, MLC, CAD, MXN, ZELLE, CLA, GBP, CHF, JPY, CNY…, the "
                 "informal street rate in CUP plus the official bank table) and official rates between two currencies (ECB). ALWAYS "
                 "use it for any price, rate, exchange or market question (\"¿cómo está Bitcoin?\", \"¿a cuánto está el dólar?\", "
-                "\"¿cuánto valía ayer?\", \"¿cómo ha cambiado esta semana?\", \"compárame el dólar con el euro\", \"analiza la "
+                "\"¿cuánto valía ayer?\", \"¿y el 10 de diciembre?\", \"¿cómo ha cambiado esta semana?\", \"compárame el dólar con el euro\", \"analiza la "
                 "tendencia\"), and call it again for each follow-up so the screen follows the conversation: keep the same asset "
                 "and change only what was asked (range, compare, focus). A currency on its own (\"el dólar\", \"el euro\", \"el "
                 "MLC\") means its rate in Cuban pesos (CUP)."),
@@ -172,6 +172,7 @@ TOOLS: list[dict[str, Any]] = [
                 "quote": {"type": "string", "description": "Currency to price it in, only if the user says one (e.g. EUR for Bitcoin in euros, or USD/EUR between currencies)."},
                 "compare": {"type": "string", "description": "A second asset drawn on the same chart (\"compárame el dólar con el euro\" -> asset USD, compare EUR)."},
                 "range": {"type": "string", "enum": ["1h", "24h", "7d", "1m", "1y"], "description": "Time span of the chart: today/now 24h, this week 7d, this month 1m, this year 1y."},
+                "date": {"type": "string", "description": "A past day asked about (\"¿cuánto valía el 15 de diciembre?\", \"hace una semana\", \"el lunes pasado\"), as YYYY-MM-DD worked out from today's date. Up to a year back."},
                 "focus": {"type": "string", "enum": ["yesterday", "trend"], "description": "yesterday: point at yesterday's value; trend: mark the highs, lows and big moves while you explain them."},
             }, "required": ["asset"]},
         },
@@ -820,10 +821,11 @@ class Assistant:
         return out
 
     async def _t_market(self, device_id: str, asset: str, quote: str | None = None, compare: str | None = None,
-                        range: str | None = None, focus: str | None = None, language: str = "en") -> dict[str, Any]:  # noqa: A002
+                        range: str | None = None, focus: str | None = None, date: str | None = None,  # noqa: A002
+                        language: str = "en") -> dict[str, Any]:
         settings = await self.store.get()
         lang = "es" if (language or settings.general.language) == "es" else "en"
-        panel = await self.markets.panel(asset, quote, range, compare, focus, lang=lang)
+        panel = await self.markets.panel(asset, quote, range, compare, focus, lang=lang, date=date)
         await self.hub.to_displays(device_id, {"type": "panel", "panel": panel})
         return self.markets.summary(panel)
 

@@ -10,9 +10,6 @@ import { cn } from "@/lib/utils";
 import { Backdrop } from "./Backdrop";
 import { SpeechBar } from "./SpeechBar";
 
-/** motion's types reject pathLength next to `d` on <path>; the values are right. */
-const svg = (target: Record<string, unknown>) => target as never;
-
 const N = 120; // every line is resampled to this many points, so a new range morphs smoothly
 const MAIN = ["#67e8f9", "#c4b5fd"];
 const OTHER = ["#fcd34d", "#fb7185"];
@@ -36,7 +33,7 @@ const FLAGS: Record<string, string> = {
 
 function decimals(v: number) {
   const a = Math.abs(v);
-  return a >= 100 ? 2 : a >= 1 ? 3 : a >= 0.01 ? 4 : 6;
+  return a >= 1 ? 2 : a >= 0.01 ? 4 : 6;
 }
 
 /** $96,420.50 · 970 CUP · 0.9365 EUR */
@@ -149,17 +146,26 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
   const yLabel = (v: number) => (chart?.pct ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%` : money(v, panel, Math.abs(v) >= 100 ? 2 : undefined));
 
   const yesterdayAt = panel.yesterday && chart && panel.yesterday.t >= chart.t0 && panel.yesterday.t <= chart.t1 ? panel.yesterday : null;
-  const showYesterday = panel.focus === "yesterday" && yesterdayAt && !chart?.pct;
+  const pointAt = panel.point && chart && panel.point.t >= chart.t0 - 1 && panel.point.t <= chart.t1 + 1 ? panel.point : null;
+  // The day asked about, or yesterday when that was the question: a marker slides to it.
+  const marker = chart?.pct
+    ? null
+    : pointAt
+      ? { t: pointAt.t, v: pointAt.v, label: pointAt.label }
+      : panel.focus === "yesterday" && yesterdayAt
+        ? { t: yesterdayAt.t, v: yesterdayAt.v, label: es ? "Ayer" : "Yesterday" }
+        : null;
 
   const pickRange = async (range: string) => {
     if (range === panel.range || loading) return;
     setLoading(range);
     try {
       const q = panel.query;
-      const params = new URLSearchParams({ asset: q.asset, range });
+      const params = new URLSearchParams({ asset: q.asset, range, lang });
       if (q.quote) params.set("quote", q.quote);
       if (q.compare) params.set("compare", q.compare);
       if (q.market) params.set("market", q.market);
+      if (q.date) params.set("date", q.date);
       onChange(await api.get<MarketPanel>(`/api/market?${params}`));
     } catch {
       useDisplay.getState().notify(es ? "No se pudo cargar ese rango" : "Couldn't load that range", "error");
@@ -173,16 +179,15 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
   const updated = panel.source_label || (panel.updated ? new Date(panel.updated).toLocaleString(es ? "es-ES" : "en-US", { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }) : "");
 
   return (
-    <motion.div
-      className="fixed inset-0 z-[55] flex flex-col overflow-hidden px-[max(2rem,6vw)] text-white"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.6 }}
-      role="dialog"
-      aria-label={panel.name}
-    >
-      <Backdrop dim={0.86} glow={glow} grain />
+    <motion.div className="fixed inset-0 z-[55] text-white" exit={{ opacity: 1 }} transition={{ duration: 0.6 }} role="dialog" aria-label={panel.name}>
+      <Backdrop dim={0.6} blur={44} glow={glow} grain />
+      <motion.div
+        className="absolute inset-0 flex flex-col overflow-hidden px-[max(1.25rem,5vw)]"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.6 }}
+      >
 
       <header className="relative flex flex-col items-center gap-1.5 pt-[max(1.5rem,env(safe-area-inset-top))] text-center">
         <motion.h1
@@ -208,7 +213,7 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
       </header>
 
       {/* ------------------------------------------------ price */}
-      <section className="relative mt-[2vh] flex flex-wrap items-end justify-between gap-6">
+      <section className="relative mt-[2vh] flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
         <div>
           <motion.div className="flex items-center gap-3" key={panel.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
             {icon ? (
@@ -223,7 +228,7 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
               <span className="text-white/70"> · {panel.pair}</span>
             </span>
           </motion.div>
-          <div className="tabular mt-1 text-[clamp(3rem,11vmin,7.5rem)] font-semibold leading-none tracking-[-0.03em]" style={{ textShadow: reduced ? undefined : "0 0 40px rgb(255 255 255 / .18)" }}>
+          <div className="tabular mt-1 text-[clamp(2.2rem,10vmin,7.5rem)] font-semibold leading-none tracking-[-0.03em]" style={{ textShadow: reduced ? undefined : "0 0 40px rgb(255 255 255 / .18)" }}>
             <Counter value={panel.price} format={(v) => money(v, panel)} />
           </div>
           {panel.change_pct != null && (
@@ -295,7 +300,7 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
       </nav>
 
       {/* ------------------------------------------------ chart */}
-      <div className="relative mt-[2vh] min-h-0 flex-1 pr-[clamp(5rem,12vw,9rem)]">
+      <div className="relative mb-7 mt-[2vh] min-h-[22vh] flex-1 pr-[clamp(5rem,12vw,9rem)]">
         {chart ? (
           <div className="relative h-full w-full">
             {chart.ticks.map((v) => (
@@ -313,50 +318,60 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
                   <stop offset="0%" stopColor={OTHER[0]} />
                   <stop offset="100%" stopColor={OTHER[1]} />
                 </linearGradient>
+                {/* The lines draw in from the left: a clip that grows. (pathLength dashes break with a
+                    non-scaling stroke on a stretched viewBox, leaving gaps in the line.) */}
+                <clipPath id="mv-reveal">
+                  <motion.rect
+                    key={`reveal-${panel.key}-${panel.range}`}
+                    x={-2}
+                    y={-10}
+                    height={120}
+                    initial={{ width: reduced ? 104 : 0 }}
+                    animate={{ width: 104 }}
+                    transition={{ duration: 1.6, ease: "easeInOut" }}
+                  />
+                </clipPath>
                 <linearGradient id="mv-area" x1="0" x2="0" y1="0" y2="1">
                   <stop offset="0%" stopColor={MAIN[1]} stopOpacity="0.32" />
                   <stop offset="100%" stopColor={MAIN[0]} stopOpacity="0" />
                 </linearGradient>
               </defs>
-              <motion.path key={`area-${panel.key}`} d={chart.area} fill="url(#mv-area)" initial={{ opacity: 0 }} animate={{ opacity: 1, d: chart.area }} transition={{ duration: 0.9, delay: 0.5 }} />
+              <motion.path key={`area-${panel.key}-${panel.range}`} d={chart.area} fill="url(#mv-area)" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.9, delay: 0.5 }} />
               {!reduced && (
                 <motion.path
-                  key={`glow-${panel.key}`}
+                  key={`glow-${panel.key}-${panel.range}`}
                   d={chart.line}
                   fill="none"
                   stroke="url(#mv-line)"
                   strokeWidth={8}
                   vectorEffect="non-scaling-stroke"
                   style={{ filter: "blur(6px)", opacity: 0.55 }}
-                  initial={svg({ pathLength: 0 })}
-                  animate={svg({ pathLength: 1, d: chart.line })}
-                  transition={{ pathLength: { duration: 1.6, ease: "easeInOut" }, d: { duration: 0.9, ease: "easeInOut" } }}
+                  clipPath="url(#mv-reveal)"
                 />
               )}
               <motion.path
-                key={`line-${panel.key}`}
+                key={`line-${panel.key}-${panel.range}`}
                 d={chart.line}
                 fill="none"
                 stroke="url(#mv-line)"
                 strokeWidth={2.5}
                 strokeLinejoin="round"
                 vectorEffect="non-scaling-stroke"
-                initial={svg({ pathLength: 0 })}
-                animate={svg({ pathLength: 1, d: chart.line })}
-                transition={{ pathLength: { duration: 1.6, ease: "easeInOut" }, d: { duration: 0.9, ease: "easeInOut" } }}
+                  clipPath="url(#mv-reveal)"
               />
               {chart.other && (
                 <motion.path
-                  key={`other-${panel.compare?.code}`}
+                  key={`other-${panel.compare?.code}-${panel.range}`}
                   d={chart.other}
                   fill="none"
                   stroke="url(#mv-other)"
                   strokeWidth={2.5}
                   strokeLinejoin="round"
                   vectorEffect="non-scaling-stroke"
-                  initial={svg({ pathLength: 0, opacity: 0 })}
-                  animate={svg({ pathLength: 1, opacity: 1, d: chart.other })}
-                  transition={{ pathLength: { duration: 1.6, delay: 0.4 }, d: { duration: 0.9 } }}
+                  clipPath="url(#mv-reveal)"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.6, delay: 0.4 }}
                 />
               )}
             </svg>
@@ -372,25 +387,30 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
 
             {/* yesterday */}
             <AnimatePresence>
-              {showYesterday && yesterdayAt && (
+              {marker && chart && (
                 <motion.div
-                  key="yesterday"
+                  key={`marker-${marker.t}`}
                   className="absolute inset-y-0"
                   initial={{ left: "100%", opacity: 0 }}
-                  animate={{ left: `${chart.x(yesterdayAt.t)}%`, opacity: 1 }}
+                  animate={{ left: `${chart.x(marker.t)}%`, opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ type: "spring", stiffness: 50, damping: 16, delay: 0.8 }}
                 >
                   <div className="absolute inset-y-0 border-l border-dashed border-white/60" />
                   <div
                     className="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#0b0d18]"
-                    style={{ top: `${chart.y(yesterdayAt.v)}%` }}
+                    style={{ top: `${chart.y(marker.v)}%` }}
                   />
                   <div
-                    className="absolute -translate-x-1/2 -translate-y-[170%] whitespace-nowrap rounded-full border border-white/30 bg-black/50 px-4 py-1.5 text-[clamp(0.8rem,1.9vmin,1.05rem)] backdrop-blur-md"
-                    style={{ top: `${chart.y(yesterdayAt.v)}%` }}
+                    className={cn(
+                      "absolute whitespace-nowrap rounded-full border border-white/30 bg-black/40 px-4 py-1.5 text-[clamp(0.8rem,1.9vmin,1.05rem)] backdrop-blur-md",
+                      // kept inside the chart near its edges
+                      chart.y(marker.v) < 28 ? "translate-y-[70%]" : "-translate-y-[170%]",
+                      chart.x(marker.t) < 15 ? "-translate-x-4" : chart.x(marker.t) > 85 ? "-translate-x-[calc(100%-1rem)]" : "-translate-x-1/2",
+                    )}
+                    style={{ top: `${chart.y(marker.v)}%` }}
                   >
-                    {es ? "Ayer" : "Yesterday"} · {money(yesterdayAt.v, panel)}
+                    {marker.label} · {money(marker.v, panel)}
                   </div>
                 </motion.div>
               )}
@@ -433,7 +453,7 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
 
       {/* ------------------------------------------------ stats */}
       {panel.stats.length > 0 && (
-        <section className="relative mt-[5vh] grid border-t border-white/10 pt-[2vh]" style={{ gridTemplateColumns: `repeat(${Math.min(4, panel.stats.length)}, minmax(0, 1fr))` }}>
+        <section className="relative mt-[2vh] grid border-t border-white/10 pt-[2vh] [@media(max-height:560px)]:hidden" style={{ gridTemplateColumns: `repeat(${Math.min(4, panel.stats.length)}, minmax(0, 1fr))` }}>
           {panel.stats.slice(0, 4).map((s, i) => (
             <motion.div
               key={s.label}
@@ -451,13 +471,13 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
         </section>
       )}
 
-      <footer className="relative flex flex-col items-center gap-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[2.5vh]">
+      <footer className="relative flex flex-col items-center gap-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[2.5vh] [@media(max-height:560px)]:-mb-4 [@media(max-height:560px)]:-mt-5 [@media(max-height:560px)]:scale-[0.7]">
         <SpeechBar progress={speech.turn >= startTurn.current ? speech.progress : null} />
         <AnimatePresence mode="wait">
           {caption && (
             <motion.p
               key={speech.turn}
-              className="max-w-[min(56rem,90vw)] text-center text-[clamp(0.95rem,2.4vmin,1.35rem)] italic text-white/85"
+              className="max-w-[min(56rem,90vw)] [@media(max-height:560px)]:hidden text-center text-[clamp(0.95rem,2.4vmin,1.35rem)] italic text-white/85"
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0 }}
@@ -467,6 +487,7 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
           )}
         </AnimatePresence>
       </footer>
+      </motion.div>
     </motion.div>
   );
 }

@@ -332,7 +332,9 @@ export interface MarketPanel {
   highlights: { t: number; v: number; label: string }[];
   focus: "" | "yesterday" | "trend";
   lang: Lang;
-  query: { asset: string; quote?: string | null; compare?: string | null; market?: string | null };
+  query: { asset: string; quote?: string | null; compare?: string | null; market?: string | null; date?: string | null };
+  /** A past day asked about ("¿cuánto valía el 15 de diciembre?"), marked on the chart. */
+  point?: { t: number; v: number; label: string; date: string };
   compare?: {
     code: string;
     name: string;

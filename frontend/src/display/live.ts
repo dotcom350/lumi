@@ -20,6 +20,9 @@ const QUESTION_IDLE_MS = 15000; // …longer when the reply asked something
 const THINKING_AFTER_MS = 450; // you stopped talking this long ago and no answer yet: it's thinking
 const NO_ANSWER_MS = 6000; // Gemini took the sound for noise, not a request: back to listening
 const CONNECT_MS = 6000;
+// Continuous conversation, but not forever: once this long has passed since Lumi last answered, voices in
+// the room (you reading aloud, talking to someone) no longer keep it open, and its name is needed again.
+const FOLLOW_MAX_MS = 30000;
 const ECHO_TAIL_MS = 350; // the room still rings with Lumi's voice a moment after it stops
 const BARGE_IN_MARGIN = 0.15; // ~9 dB over the echo: someone is talking over Lumi
 const PLAY_TOOLS = new Set(["play_music", "play_playlist", "play_youtube", "play_radio", "media_control"]);
@@ -166,6 +169,7 @@ export async function runLive(opts: {
   let closing = false; // the user said they're done: end once the goodbye has been said
   let idleFor = IDLE_MS;
   let idleSince = performance.now();
+  let lastReply = performance.now(); // when its last answer finished playing (or the conversation began)
   let finish!: () => void;
   const over = new Promise<void>((r) => (finish = r));
 
@@ -252,9 +256,11 @@ export async function runLive(opts: {
       answering = false; // it took the sound for noise: no answer is coming
       set({ talk: "listening" });
     }
-    // Never end while you talk, while it is answering, or while its voice plays.
-    if (talking || answering || out.playing) idleSince = now;
-    else if (now - idleSince > idleFor) end();
+    // Never end while its voice plays, nor (for a while after its last answer) while you talk or it is
+    // about to answer; past FOLLOW_MAX_MS only a real answer keeps the conversation going.
+    if (out.playing) idleSince = now;
+    else if ((talking || answering) && now - lastReply < FOLLOW_MAX_MS) idleSince = now;
+    else if (now - idleSince > idleFor || now - lastReply > FOLLOW_MAX_MS + idleFor) end();
   }, 70);
 
   set({ talk: opts.text ? "thinking" : "listening" });
@@ -294,7 +300,7 @@ export async function runLive(opts: {
       case "end_conversation":
         closing = true;
         // The goodbye ("¡De nada!") may come before or after this: end once it has played, or if none comes.
-        window.setTimeout(() => void out.idle().then(end), replyText ? 2500 : 6000);
+        window.setTimeout(() => void out.idle().then(end), replyText ? 2500 : 3500);
         break;
       case "turn_complete":
         if (closing && replyText && msg.final !== false) return void out.idle().then(end);
@@ -306,12 +312,15 @@ export async function runLive(opts: {
         }
         void out.idle().then(() => {
           if (ended) return;
+          lastReply = performance.now();
           answering = false;
           set({ talk: "listening" });
           const asked = /[?¿]\s*$/.test(replyText.trim());
           replyText = "";
           // Music or a video it just started would be heard as speech: end, unless it asked something.
           if (startedMedia && !asked) return end();
+          // "Keep listening after replies" off: only its name starts a new request, unless it asked something.
+          if (!asked && useDisplay.getState().settings?.voice.follow_up === false) return end();
           startedMedia = false;
           waitFor(asked ? QUESTION_IDLE_MS : mediaPlaying(useDisplay.getState().media) ? IDLE_MS / 2 : IDLE_MS);
         });

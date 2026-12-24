@@ -15,24 +15,37 @@ const lite = () => typeof document !== "undefined" && document.documentElement.c
  */
 export function Backdrop({
   dim = 0.5,
+  blur = 28,
   glow,
   grain = false,
   className,
 }: {
   dim?: number;
+  /** px of backdrop blur */
+  blur?: number;
   glow?: [string, string];
   grain?: boolean;
   className?: string;
 }) {
   const reduced = useReducedMotion() || lite();
+  // It fades in and out by itself: never put it inside an element whose opacity animates, because
+  // an ancestor's opacity, filter, mask or blend mode (also a child's mix-blend-mode, which isolates
+  // its parent) cuts the backdrop blur off from the screen behind.
   return (
-    <div className={cn("pointer-events-none absolute inset-0 overflow-hidden", className)} aria-hidden>
+    <motion.div
+      className={cn("pointer-events-none absolute inset-0 overflow-hidden", className)}
+      aria-hidden
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.6 }}
+    >
       <div
         className="absolute inset-0"
         style={{
           backgroundColor: `rgb(4 5 10 / ${dim})`,
-          backdropFilter: "blur(28px) saturate(140%)",
-          WebkitBackdropFilter: "blur(28px) saturate(140%)",
+          backdropFilter: `blur(${blur}px) saturate(140%)`,
+          WebkitBackdropFilter: `blur(${blur}px) saturate(140%)`,
         }}
       />
       {/* Where backdrop blur isn't available the dark gradient alone keeps text readable. */}
@@ -56,7 +69,7 @@ export function Backdrop({
           />
         </>
       )}
-      {grain && <div className="absolute inset-0 opacity-[0.09] mix-blend-overlay" style={{ backgroundImage: GRAIN }} />}
-    </div>
+      {grain && <div className="absolute inset-0 opacity-[0.06]" style={{ backgroundImage: GRAIN }} />}
+    </motion.div>
   );
 }

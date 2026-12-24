@@ -347,7 +347,7 @@ export function VoicePage() {
         )}
         <ToggleRow
           label="Keep listening after replies"
-          hint="Continue the conversation without saying the wake word again."
+          hint="On: after a reply it keeps listening a few seconds, so you can go on without the wake word. Off: it only answers when you say its name (or answer a question it asked)."
           checked={v.follow_up}
           onChange={(on) => update("voice", { follow_up: on })}
         />

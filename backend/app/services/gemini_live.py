@@ -42,6 +42,9 @@ LIVE_NOTE = (
     "(except when a skill answers: then follow its skill_prompt and reading_rules, even if that means a long answer). "
     "Before a tool call that takes a moment, you may say a couple of words (e.g. \"Un momento\"). "
     "If the user interrupts you, stop and listen. "
+    "You are a device in a home: people near you talk to each other, read aloud, take calls or have the TV on. Only "
+    "answer what is meant for you: a request or question to you, a reply to what you just asked, or anything that "
+    "says your name. If what you hear is not for you, say NOTHING at all and call end_conversation silently. "
     "The user may pause in the middle of a sentence to think: if what you heard sounds unfinished, "
     "wait or say a short \"¿Sí?\" instead of answering half a request. "
     "Think before you answer anything that needs reasoning (plans, comparisons, advice, math); "
@@ -53,9 +56,10 @@ END_TOOL = {
     "name": "end_conversation",
     "description": ("Stop listening and close the conversation. Call it when the user is done: they say goodbye, "
                     "thanks and nothing else, \"that's all\", \"eso es todo\", \"ya está\", \"nada más\", \"para\", \"entendido\", "
-                    "\"ok, gracias\", or ask you to stop listening. ALWAYS answer out loud first, warmly and briefly, in their language, to what they said: "
+                    "\"ok, gracias\", or ask you to stop listening; also, silently, when what you hear isn't meant for you (people "
+                    "talking to each other, someone reading aloud, the TV). When the user is done, answer out loud first, warmly and briefly, in their language, to what they said: "
                     "\"gracias\" -> \"¡De nada, señor! Aquí estoy si me necesita.\"; \"está bien\" / \"perfecto\" -> "
-                    "\"¡Perfecto! Cualquier cosa me avisa.\" Never close without saying something."),
+                    "\"¡Perfecto! Cualquier cosa me avisa.\" Only the not-meant-for-you case closes in silence."),
     "parameters": {"type": "object", "properties": {}},
 }
 

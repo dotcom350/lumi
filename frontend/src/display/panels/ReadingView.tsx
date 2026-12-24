@@ -10,7 +10,7 @@ import { Backdrop } from "./Backdrop";
 import { SpeechBar } from "./SpeechBar";
 
 const BRIGHT = 9; // words behind the voice that still glow
-const REVEAL_AFTER_MS = 6000; // no voice at all by then (speech off, a hiccup): show the whole text clearly
+const REVEAL_AFTER_MS = 2500; // the voice stopped but words are still hidden (said differently): show the rest
 
 interface Word {
   text: string;
@@ -32,6 +32,7 @@ function split(text: string, start: number): Word[] {
  */
 export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: () => void }) {
   const speech = useDisplay((s) => s.speech);
+  const speaking = useDisplay((s) => s.speechCtl !== null || s.talk === "speaking");
   const reduced = useReducedMotion() || document.documentElement.classList.contains("lite");
 
   const blocks = useMemo(() => {
@@ -59,15 +60,17 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
     setRead((r) => Math.max(r, n));
   }, [speech.text, speech.turn, target]);
 
+  // Nothing shows until the voice starts; the words then appear as they are read.
+  const voiceStarted = speech.turn >= startTurn.current && speech.text.trim().length > 0;
   const [revealed, setRevealed] = useState(false);
+  useEffect(() => setRevealed(false), [panel.id]);
   useEffect(() => {
-    setRevealed(false);
+    if (!voiceStarted || speaking || revealed) return;
     const id = window.setTimeout(() => setRevealed(true), REVEAL_AFTER_MS);
     return () => clearTimeout(id);
-  }, [panel.id]);
-  const voiceStarted = read > 0;
+  }, [voiceStarted, speaking, revealed]);
   const done = read >= target.length;
-  const allClear = done || (revealed && !voiceStarted);
+  const allClear = done || revealed;
 
   // Keep the word being read in the middle of the screen.
   const viewport = useRef<HTMLDivElement>(null);
@@ -101,9 +104,10 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
       }
       return { opacity: Math.max(0.34, 0.8 - (behind - BRIGHT) * 0.025), color: "#d4d4e0" };
     }
+    // Not read yet: hidden; the next couple of words start to fade in just before their turn.
     const ahead = w.index - read;
-    if (ahead < 3) return { opacity: 0.6, filter: reduced ? undefined : "blur(1.5px)" };
-    return { opacity: reduced ? 0.22 : 0.32, filter: reduced ? undefined : "blur(7px)" };
+    if (read > 0 && ahead < 2) return { opacity: ahead === 0 ? 0.35 : 0.15, filter: reduced ? undefined : "blur(4px)" };
+    return { opacity: 0, filter: reduced ? undefined : "blur(8px)" };
   };
 
   const words = (list: Word[]) =>
@@ -116,16 +120,9 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
   const progress = target.length ? read / target.length : null;
 
   return (
-    <motion.div
-      className="fixed inset-0 z-[55] flex flex-col text-white"
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.6 }}
-      role="dialog"
-      aria-label={panel.title}
-    >
-      <Backdrop dim={0.84} glow={["rgb(56 189 248 / .30)", "rgb(167 139 250 / .32)"]} grain />
+    <motion.div className="fixed inset-0 z-[55] text-white" exit={{ opacity: 1 }} transition={{ duration: 0.6 }} role="dialog" aria-label={panel.title}>
+      <Backdrop dim={0.42} blur={44} glow={["rgb(56 189 248 / .30)", "rgb(167 139 250 / .32)"]} grain />
+      <motion.div className="absolute inset-0 flex flex-col" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.6 }}>
 
       <header className="relative flex flex-col items-center gap-2 px-16 pt-[max(1.75rem,env(safe-area-inset-top))] text-center">
         <motion.h1
@@ -162,8 +159,8 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
               className="mb-4 text-[clamp(1.1rem,3vmin,1.8rem)] font-semibold text-violet-100"
               style={{ textShadow: "0 0 22px rgb(196 181 253 / .7)" }}
               initial={{ opacity: 0, x: -12 }}
-              animate={{ opacity: 1, x: 0 }}
-              transition={{ delay: 0.3, duration: 0.8 }}
+              animate={voiceStarted || allClear ? { opacity: 1, x: 0 } : { opacity: 0, x: -12 }}
+              transition={{ duration: 0.8 }}
             >
               {panel.reference}
             </motion.p>
@@ -171,9 +168,13 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
           <p className="text-[clamp(1.9rem,6.2vmin,4.6rem)] font-medium leading-[1.16] tracking-[-0.01em] text-white/90">{words(blocks.main)}</p>
           {blocks.sections.map((s) => (
             <section key={s.label} className="mt-[5vh]">
-              <span className="mb-4 inline-block rounded-full border border-white/25 px-5 py-1.5 text-[clamp(0.7rem,1.6vmin,0.95rem)] uppercase tracking-[0.35em] text-white/80">
+              <motion.span
+                className="mb-4 inline-block rounded-full border border-white/25 px-5 py-1.5 text-[clamp(0.7rem,1.6vmin,0.95rem)] uppercase tracking-[0.35em] text-white/80"
+                animate={{ opacity: allClear || read >= (s.words[0]?.index ?? 0) ? 1 : 0 }}
+                transition={{ duration: 0.8 }}
+              >
                 {s.label}
-              </span>
+              </motion.span>
               <p className="text-[clamp(1.25rem,3.6vmin,2.5rem)] leading-[1.4] text-white/85">{words(s.words)}</p>
             </section>
           ))}
@@ -183,6 +184,7 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
       <footer className="relative pb-[max(1.75rem,env(safe-area-inset-bottom))] pt-3">
         <SpeechBar progress={progress} />
       </footer>
+      </motion.div>
     </motion.div>
   );
 }

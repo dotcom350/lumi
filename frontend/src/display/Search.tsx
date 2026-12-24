@@ -623,7 +623,7 @@ export function AddToPlaylistSheet({ item, playlists, lang, onClose, onPick, onC
   };
   return (
     <>
-      <motion.button aria-label={t(lang, "close")} className="fixed inset-0 z-30 cursor-default bg-black/40" onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
+      <motion.button aria-label={t(lang, "close")} className="fixed inset-0 z-30 cursor-default bg-black/30 backdrop-blur-md" onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} />
       <Glass
         strong
         role="dialog"
