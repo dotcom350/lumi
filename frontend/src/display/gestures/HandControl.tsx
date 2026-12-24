@@ -367,7 +367,9 @@ export function HandControl({ send }: { send?: (msg: unknown) => void }) {
     });
 
     let statsTimer = 0;
+    let stuckTimer = 0;
     void (async () => {
+      sendRef.current?.({ type: "gestures", event: "starting", lastError: navigator.userAgent.slice(0, 160) });
       if (!(await hasCamera())) {
         sendRef.current?.({ type: "gestures", event: "no_camera" });
         if (!cancelled) useDisplay.getState().notify(es ? "Gestos: este dispositivo no tiene cámara" : "Gestures: this device has no camera", "error");
@@ -375,8 +377,11 @@ export function HandControl({ send }: { send?: (msg: unknown) => void }) {
       }
       if (cancelled) return;
       const report = (event: string, extra: Record<string, unknown> = {}) => sendRef.current?.({ type: "gestures", event, ...extra });
+      // Starting can hang (a permission prompt nobody sees, a busy camera, the GPU): say where.
+      stuckTimer = window.setInterval(() => report("stuck", { lastError: tracker.stage }), 20_000);
       try {
         await tracker.start();
+        clearInterval(stuckTimer);
         report("started", { ...tracker.takeStats(), gpu: webglRenderer() });
         statsTimer = window.setInterval(() => report("stats", { ...tracker.takeStats() }), 15_000);
         if (!cancelled) {
@@ -385,6 +390,7 @@ export function HandControl({ send }: { send?: (msg: unknown) => void }) {
         }
       } catch (e) {
         if (cancelled) return;
+        clearInterval(stuckTimer);
         const denied = (e as Error).name === "NotAllowedError";
         report("start_failed", { lastError: `${(e as Error).name}: ${(e as Error).message}`.slice(0, 200) });
         useDisplay
@@ -405,6 +411,7 @@ export function HandControl({ send }: { send?: (msg: unknown) => void }) {
     return () => {
       cancelled = true;
       clearInterval(statsTimer);
+      clearInterval(stuckTimer);
       tracker.stop();
       cancelAnimationFrame(raf);
       setHover(null);

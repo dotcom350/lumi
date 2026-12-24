@@ -51,13 +51,19 @@ export class HandTracker {
   private delegate: "GPU" | "CPU" | "" = "";
   stats: TrackerStats = { delegate: "", frames: 0, withHands: 0, errors: 0, lastError: "", recoveries: 0, video: "" };
 
+  /** Where starting has got to (reported if it hangs). */
+  stage = "idle";
+
   constructor(private readonly onFrame: (hands: Hand[], t: number) => void) {}
 
   async start(): Promise<void> {
     this.stopped = false;
+    this.stage = "opening camera";
     await this.openCamera();
     if (this.stopped) return this.stop();
+    this.stage = "loading model";
     await this.buildModel(false);
+    this.stage = "running";
     if (this.stopped) return this.stop();
     this.lastHands = performance.now();
     this.loop();
