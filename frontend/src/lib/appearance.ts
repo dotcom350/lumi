@@ -58,6 +58,14 @@ export function isNight(s: Settings["appearance"], now = new Date()) {
   return start > end ? mins >= start || mins < end : mins >= start && mins < end;
 }
 
+/** A night mode asked by voice, the button or a gesture, still in force: "on" / "off", else null. */
+export function nightOverride(s: Settings["appearance"], now = new Date()): "on" | "off" | null {
+  const at = s.night_override_at ? new Date(s.night_override_at) : null;
+  if (!s.night_override || !at || Number.isNaN(at.getTime())) return null;
+  const [h, m] = (s.night_override === "on" ? s.night_end : s.night_start).split(":").map(Number);
+  return now < nextClock(at, (h || 0) * 60 + (m || 0)) ? s.night_override : null;
+}
+
 /** The first moment after `from` when the local clock shows `mins` (minutes past midnight). */
 export function nextClock(from: Date, mins: number) {
   const d = new Date(from);

@@ -1,21 +1,41 @@
 import { Hand as HandIcon, Moon, Pause, Play, SkipBack, SkipForward, Sun, Undo2, Volume1, Volume2 } from "lucide-react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import { mediaPlaying, useDisplay, voiceActive } from "@/lib/store";
 
+import { api } from "@/lib/api";
 import { isNight } from "@/lib/appearance";
+import type { DeviceConfig } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 import { nowPlaying, useMediaControl } from "../media";
 import { setNight } from "../NightControl";
-import { type CursorState, type GestureEvent, GestureInterpreter } from "./hands";
+import { type CursorState, type GestureEvent, GestureInterpreter, pinchAmount } from "./hands";
+import type { HoloHand, HoloSource } from "./HandHologram";
 import { hasCamera, HandTracker } from "./tracker";
 
-// The hand drawn on screen: wrist to each fingertip, and across the knuckles.
-const BONES = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [0, 17, 18, 19, 20], [5, 9, 13, 17]];
-type Pt = { x: number; y: number };
-/** Camera to screen without clamping (the drawn hand may reach past the edges). */
-const place = (p: Pt): Pt => ({ x: ((1 - p.x - 0.18) / 0.64) * innerWidth, y: ((p.y - 0.12) / 0.6) * innerHeight });
+const HandHologram = lazy(() => import("./HandHologram"));
+
+type P3 = { x: number; y: number; z: number };
+/** Camera to screen, unclamped (the drawn hand may reach past the edges); depth in the same scale. */
+const place = (p: { x: number; y: number; z?: number }): P3 => ({
+  x: ((1 - p.x - 0.18) / 0.64) * innerWidth,
+  y: ((p.y - 0.12) / 0.6) * innerHeight,
+  z: ((p.z ?? 0) / 0.64) * innerWidth,
+});
+
+/** Frames for the hologram, outside React (it draws at the screen's rate). */
+function emitter(): HoloSource & { emit: (h: HoloHand[]) => void } {
+  const subs = new Set<(h: HoloHand[]) => void>();
+  return {
+    subscribe: (fn) => {
+      subs.add(fn);
+      return () => subs.delete(fn);
+    },
+    emit: (h) => subs.forEach((fn) => fn(h)),
+  };
+}
 const INTERACTIVE = 'button, a[href], [role="button"], [role="slider"], [role="switch"], [role="tab"], input, select, label';
 
 /** Where a tap would land: the button (or link…) under the point, if any. */
@@ -48,6 +68,11 @@ function tapAt(x: number, y: number) {
   if (el.matches("input, select, textarea")) el.focus();
 }
 
+/** One pointer event on an element (the slider being dragged keeps getting them, wherever the hand is). */
+function pointer(el: HTMLElement, type: string, x: number, y: number, buttons: number) {
+  el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons }));
+}
+
 interface Toast {
   id: number;
   icon: React.ReactNode;
@@ -60,6 +85,11 @@ interface Toast {
  */
 export function HandControl() {
   const enabled = useDisplay((s) => !!s.device?.config.gestures);
+  const style = useDisplay((s) => s.device?.config.gesture_cursor ?? "hand");
+  const anchor = useDisplay((s) => s.device?.config.gesture_anchor ?? "index");
+  const anchorRef = useRef(anchor);
+  anchorRef.current = anchor;
+  const holo = useMemo(emitter, []);
   const lang = useDisplay((s) => s.settings?.general.language);
   const es = lang === "es";
   const control = useMediaControl();
@@ -67,7 +97,7 @@ export function HandControl() {
   controlRef.current = control;
 
   const [cursor, setCursor] = useState<CursorState>({ x: 0.5, y: 0.5, visible: false, pressing: false, scrolling: false });
-  const [drawn, setDrawn] = useState<Pt[][]>([]); // the hands in view, on screen
+  const [handsIn, setHandsIn] = useState(0);
   const [toast, setToast] = useState<Toast | null>(null);
   const [taps, setTaps] = useState(0);
 
@@ -86,7 +116,9 @@ export function HandControl() {
     let cancelled = false;
     const brain = new GestureInterpreter();
     let hover: HTMLElement | null = null;
-    let smooth: Pt[][] = [];
+    let smooth: P3[][] = [];
+    let sliding: HTMLElement | null = null;
+    let wasPressing = false;
     let velocity = 0; // scroll, px per frame (keeps gliding after the hand stops)
     let scroller: HTMLElement | null = null;
     let raf = 0;
@@ -119,9 +151,18 @@ export function HandControl() {
           break;
         case "scroll": {
           const c = brain.cursor;
-          scroller = scrollerAt(c.x * innerWidth, c.y * innerHeight) ?? scroller;
+          const sx = c.x * innerWidth;
+          const sy = c.y * innerHeight;
+          const found = scrollerAt(sx, sy);
           // Hand up, the page goes up as with a finger on glass; the movement is amplified.
-          velocity = velocity * 0.5 + -e.dy * innerHeight * 1.6;
+          const delta = -e.dy * innerHeight * 1.6;
+          if (!found) {
+            // Things that move themselves (the reading's text) take a wheel instead.
+            document.elementFromPoint(sx, sy)?.dispatchEvent(new WheelEvent("wheel", { deltaY: delta, clientX: sx, clientY: sy, bubbles: true, cancelable: true }));
+            break;
+          }
+          scroller = found;
+          velocity = velocity * 0.5 + delta;
           if (!raf) raf = requestAnimationFrame(glide);
           break;
         }
@@ -152,6 +193,11 @@ export function HandControl() {
           say(e.step > 0 ? <Volume2 /> : <Volume1 />, `${es ? "Volumen" : "Volume"} ${v}%`);
           break;
         }
+        case "wake":
+          // A wave: as if its name had been said.
+          window.dispatchEvent(new Event("lumi:talk"));
+          say(<HandIcon />, es ? "Te escucho" : "Listening");
+          break;
         case "night": {
           if (!st.settings) break;
           const on = !isNight(st.settings.appearance);
@@ -172,6 +218,7 @@ export function HandControl() {
     };
 
     const tracker = new HandTracker((hands, t) => {
+      brain.anchor = anchorRef.current;
       const events = brain.frame(hands, t);
       const c = brain.cursor;
       const st = useDisplay.getState();
@@ -193,17 +240,39 @@ export function HandControl() {
       // What a pinch would tap lights up.
       setHover(c.visible && !c.scrolling ? targetAt(px, py) : null);
 
-      // The hands in view, drawn on screen (smoothed: the camera's points shiver a little).
-      const next = hands.map((h, i) => h.landmarks.map((p, j) => {
-        const q = place(p);
-        const old = smooth[i]?.[j];
-        return old ? { x: old.x + (q.x - old.x) * 0.55, y: old.y + (q.y - old.y) * 0.55 } : q;
-      }));
-      if (next.length || smooth.length) setDrawn(next);
-      if (!!next.length !== !!smooth.length) useDisplay.getState().set({ gestures: next.length ? "hand" : "on" });
+      // The hands in view, for the hologram (smoothed: the camera's points shiver a little).
+      const next = hands.map((h, i) =>
+        h.landmarks.map((p, j) => {
+          const q = place(p);
+          const old = smooth[i]?.[j];
+          return old ? { x: old.x + (q.x - old.x) * 0.6, y: old.y + (q.y - old.y) * 0.6, z: old.z + (q.z - old.z) * 0.6 } : q;
+        }),
+      );
+      holo.emit(next.map((pts, i) => ({ pts, pinch: pinchAmount(hands[i]) })));
+      if (next.length !== smooth.length) {
+        setHandsIn(next.length);
+        useDisplay.getState().set({ gestures: next.length ? "hand" : "on" });
+      }
       smooth = next;
 
-      events.forEach(act);
+      // A pinch on a slider (the reading's timeline): hold and move to drag it, as with a finger.
+      if (c.pressing && !wasPressing) {
+        const el = (document.elementFromPoint(px, py)?.closest('[role="slider"]') as HTMLElement | null) ?? null;
+        if (el) {
+          sliding = el;
+          pointer(el, "pointerdown", px, py, 1);
+        }
+      }
+      let slid = false;
+      if (sliding && c.pressing) pointer(sliding, "pointermove", px, py, 1);
+      if (sliding && !c.pressing) {
+        pointer(sliding, "pointerup", px, py, 0);
+        sliding = null;
+        slid = true;
+      }
+      wasPressing = c.pressing;
+
+      (sliding || slid ? events.filter((e) => e.type !== "click" && e.type !== "scroll") : events).forEach(act);
     });
 
     void (async () => {
@@ -241,11 +310,12 @@ export function HandControl() {
       tracker.stop();
       cancelAnimationFrame(raf);
       setHover(null);
-      setDrawn([]);
+      setHandsIn(0);
+      holo.emit([]);
       useDisplay.getState().set({ gestures: "off" });
       setCursor((c) => ({ ...c, visible: false }));
     };
-  }, [enabled, es, mx, my]);
+  }, [enabled, es, mx, my, holo]);
 
   useEffect(() => {
     if (!toast) return;
@@ -256,37 +326,12 @@ export function HandControl() {
   if (!enabled) return null;
   return (
     <>
-      {/* Your hands, floating on the screen as you move them. */}
-      <AnimatePresence>
-        {drawn.length > 0 && (
-          <motion.svg
-            className="pointer-events-none fixed inset-0 z-[78] h-full w-full"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: cursor.visible ? 0.28 : 0.6 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.35 }}
-            style={{ filter: "drop-shadow(0 0 10px rgb(103 232 249 / .8))" }}
-            aria-hidden
-          >
-            <defs>
-              <linearGradient id="hand-ink" x1="0" x2="1" y1="0" y2="1">
-                <stop offset="0%" stopColor="#a5f3fc" />
-                <stop offset="100%" stopColor="#c4b5fd" />
-              </linearGradient>
-            </defs>
-            {drawn.map((pts, i) => (
-              <g key={i}>
-                {BONES.map((chain, k) => (
-                  <polyline key={k} points={chain.map((j) => `${pts[j]?.x ?? 0},${pts[j]?.y ?? 0}`).join(" ")} fill="none" stroke="url(#hand-ink)" strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" />
-                ))}
-                {pts.map((p, j) => (
-                  <circle key={j} cx={p.x} cy={p.y} r={j % 4 === 0 && j ? 7 : 4.5} fill="white" fillOpacity={j % 4 === 0 && j ? 0.95 : 0.7} />
-                ))}
-              </g>
-            ))}
-          </motion.svg>
-        )}
-      </AnimatePresence>
+      {/* Your hands, as a hologram that moves with them (the index fingertip is the pointer). */}
+      {style !== "pointer" && (
+        <Suspense fallback={null}>
+          <HandHologram source={holo} dim={false} />
+        </Suspense>
+      )}
       <AnimatePresence>
         {toast && (
           <motion.div
@@ -304,7 +349,7 @@ export function HandControl() {
       </AnimatePresence>
 
       <AnimatePresence>
-        {cursor.visible && (
+        {cursor.visible && (style !== "hand" || handsIn === 0) && (
           <motion.div className="pointer-events-none fixed inset-0 z-[80]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }} aria-hidden>
             {/* trail */}
             <motion.div className="absolute left-0 top-0 h-5 w-5 rounded-full bg-violet-300/25 blur-[3px]" style={{ x: tx2, y: ty2, translateX: "-50%", translateY: "-50%" }} />
@@ -335,24 +380,135 @@ export function HandControl() {
   );
 }
 
-/** Next to the microphone: the camera is watching for gestures, lit (and waving) while it sees a hand. */
+async function setGestures(change: { enabled?: boolean; cursor?: "hand" | "pointer" | "both"; anchor?: "index" | "palm" }) {
+  const st = useDisplay.getState();
+  if (!st.device) return;
+  try {
+    const config = await api.post<DeviceConfig>(`/api/devices/${st.device.id}/gestures`, change);
+    const dev = useDisplay.getState().device;
+    if (dev) st.set({ device: { ...dev, config } });
+  } catch (e) {
+    st.notify((e as Error).message, "error");
+  }
+}
+
+function Choice<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <div className="grid gap-1 rounded-2xl bg-white/5 p-1" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
+      {options.map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          onClick={() => onChange(v)}
+          className={cn("h-10 rounded-xl px-2 text-sm font-medium transition", v === value ? "bg-white/20 text-white shadow" : "text-white/60 hover:text-white")}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Next to the microphone: hand gestures. Lit (and waving) while it sees a hand; a tap opens its
+ * options: on / off, how your hand shows (a hologram, a pointer, both), where the pointer sits.
+ */
 export function GestureBadge() {
   const state = useDisplay((s) => s.gestures);
+  const config = useDisplay((s) => s.device?.config);
   const es = useDisplay((s) => s.settings?.general.language) === "es";
-  if (state === "off") return null;
+  const [camera, setCamera] = useState(false);
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => void hasCamera().then(setCamera), []);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("pointerdown", away);
+    return () => window.removeEventListener("pointerdown", away);
+  }, [open]);
+  if (!config || (!camera && !config.gestures)) return null;
+
+  const on = !!config.gestures;
   const seen = state === "hand";
+  const label = !on ? (es ? "Gestos desactivados" : "Gestures off") : seen ? (es ? "Mano detectada" : "Hand detected") : es ? "Gestos activados" : "Gestures on";
   return (
-    <motion.div
-      className="glass grid h-14 w-14 place-items-center rounded-full"
-      role="status"
-      aria-label={seen ? (es ? "Mano detectada" : "Hand detected") : es ? "Gestos activados" : "Gestures on"}
-      title={seen ? (es ? "Mano detectada" : "Hand detected") : es ? "Gestos activados" : "Gestures on"}
-      animate={seen ? { color: "rgb(165 243 252)", boxShadow: "0 0 26px rgb(165 243 252 / .65)" } : { color: "rgba(255,255,255,0.55)", boxShadow: "0 0 0 rgb(0 0 0 / 0)" }}
-      transition={{ type: "spring", stiffness: 300, damping: 20 }}
-    >
-      <motion.span animate={seen ? { rotate: [0, 20, -12, 16, 0], scale: 1.12 } : { rotate: 0, scale: 1 }} transition={{ duration: 0.9 }}>
-        <HandIcon className="h-6 w-6" />
-      </motion.span>
-    </motion.div>
+    <div ref={box} className="relative">
+      <motion.button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="glass grid h-14 w-14 place-items-center rounded-full"
+        aria-label={label}
+        title={label}
+        animate={
+          seen
+            ? { color: "rgb(165 243 252)", boxShadow: "0 0 26px rgb(165 243 252 / .65)" }
+            : { color: on ? "rgba(255,255,255,0.85)" : "rgba(255,255,255,0.4)", boxShadow: "0 0 0 rgb(0 0 0 / 0)" }
+        }
+        transition={{ type: "spring", stiffness: 300, damping: 20 }}
+      >
+        <motion.span className="relative" animate={seen ? { rotate: [0, 20, -12, 16, 0], scale: 1.12 } : { rotate: 0, scale: 1 }} transition={{ duration: 0.9 }}>
+          <HandIcon className="h-6 w-6" />
+          {!on && <span className="absolute left-1/2 top-1/2 h-[2px] w-8 -translate-x-1/2 -translate-y-1/2 -rotate-45 rounded bg-current" />}
+        </motion.span>
+      </motion.button>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            className="glass absolute bottom-[calc(100%+0.75rem)] right-0 w-[min(22rem,90vw)] rounded-3xl p-5 text-white"
+            initial={{ opacity: 0, y: 10, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.97 }}
+            transition={{ type: "spring", stiffness: 380, damping: 30 }}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-lg font-semibold">{es ? "Gestos con la mano" : "Hand gestures"}</p>
+                <p className="text-sm text-white/65">{label}</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={on}
+                onClick={() => void setGestures({ enabled: !on })}
+                className={cn("h-8 w-14 rounded-full p-1 transition", on ? "bg-emerald-400/80" : "bg-white/20")}
+              >
+                <span className={cn("block h-6 w-6 rounded-full bg-white shadow transition", on && "translate-x-6")} />
+              </button>
+            </div>
+            {on && (
+              <>
+                <p className="mb-2 mt-5 text-sm text-white/70">{es ? "Cómo se ve tu mano" : "How your hand shows"}</p>
+                <Choice
+                  value={config.gesture_cursor ?? "hand"}
+                  options={[
+                    ["hand", es ? "Mano" : "Hand"],
+                    ["pointer", es ? "Puntero" : "Pointer"],
+                    ["both", es ? "Ambos" : "Both"],
+                  ]}
+                  onChange={(cursor) => void setGestures({ cursor })}
+                />
+                <p className="mb-2 mt-4 text-sm text-white/70">{es ? "Dónde apunta" : "Where it points"}</p>
+                <Choice
+                  value={config.gesture_anchor ?? "index"}
+                  options={[
+                    ["index", es ? "Punta del índice" : "Index fingertip"],
+                    ["palm", es ? "Centro de la mano" : "Middle of the hand"],
+                  ]}
+                  onChange={(anchor) => void setGestures({ anchor })}
+                />
+                <ul className="mt-4 space-y-1 text-xs leading-relaxed text-white/55">
+                  <li>{es ? "Un dedo arriba: apuntar. Pellizco: tocar. Pellizco y mover: desplazar textos o la línea de tiempo." : "One finger up: point. Pinch: tap. Pinch and move: scroll text or drag the timeline."}</li>
+                  <li>{es ? "Saludar con la mano: Nova te escucha." : "Wave your hand: Nova listens."}</li>
+                  <li>{es ? "Mano abierta quieta: pausa la música. Deslizar: siguiente o anterior." : "Open hand still: pause music. Swipe: next or previous."}</li>
+                  <li>{es ? "Pulgar arriba o abajo: volumen. Dos manos abiertas: pausa todo." : "Thumb up or down: volume. Both hands open: pause all."}</li>
+                  <li>{es ? "Índice y meñique arriba, mantenido: modo noche." : "Index and little finger up, held: night mode."}</li>
+                </ul>
+              </>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
 }

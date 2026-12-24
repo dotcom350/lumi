@@ -96,6 +96,8 @@ export interface DeviceConfig {
   mic_enabled: boolean;
   /** Hand gestures with the device's camera. */
   gestures?: boolean;
+  gesture_cursor?: "hand" | "pointer" | "both";
+  gesture_anchor?: "index" | "palm";
   input_device: string | null;
   output_device: string | null;
   brightness: number | null;

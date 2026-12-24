@@ -45,8 +45,14 @@ describe("gestures", () => {
 
   it("a swipe skips, and isn't also a pause", () => {
     const g = new GestureInterpreter();
-    const events = run(g, (t) => [hand(OPEN, { dx: t < 400 ? 0 : -Math.min(0.3, (t - 400) / 1000) })], 0, 900);
+    const events = run(g, (t) => [hand(OPEN, { dx: t < 400 ? 0 : -Math.min(0.3, (t - 400) / 1000) })], 0, 1300);
     expect(events).toEqual(["next"]); // the hand moves to the user's right (mirrored)
+  });
+
+  it("waving wakes the assistant, and isn't a swipe or a pause", () => {
+    const g = new GestureInterpreter();
+    const events = run(g, (t) => [hand(OPEN, { dx: 0.08 * Math.sin(t / 110) })], 0, 2000);
+    expect(events).toEqual(["wake"]);
   });
 
   it("pointing moves a cursor; a pinch taps where it began", () => {

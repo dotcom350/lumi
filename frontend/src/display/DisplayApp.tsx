@@ -337,6 +337,8 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
   if (s.screen === "search") view = "search";
   else if (s.screen === "weather") view = "weather";
   else if (s.screen === "home" || !playingSomething) view = "ambient";
+  // Night, nobody touching it: the dim night clock, even with music playing (it keeps playing).
+  else if (nightRest && !(np?.isVideo && np.status === "playing")) view = "ambient";
   else view = "music";
 
   const wallpaper = s.device?.config.wallpaper || settings.appearance.wallpaper;

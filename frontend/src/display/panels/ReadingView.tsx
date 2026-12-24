@@ -109,6 +109,41 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
     setY(Math.max(min, Math.min(0, center - top)));
   }, [read, blocks]);
 
+  // You can move the text yourself (finger, mouse wheel, or a hand: pinch and move up or down);
+  // a few seconds after you let go it follows the voice again.
+  const [manual, setManual] = useState<number | null>(null);
+  const lastTouch = useRef(0);
+  const drag = useRef<{ start: number; base: number } | null>(null);
+  const scrollTo = (next: number) => {
+    const vp = viewport.current;
+    const box = content.current;
+    if (!vp || !box || box.scrollHeight <= vp.clientHeight) return;
+    lastTouch.current = Date.now();
+    setManual(Math.max(vp.clientHeight - box.scrollHeight - 24, Math.min(0, next)));
+  };
+  useEffect(() => {
+    if (manual == null) return;
+    const id = window.setInterval(() => {
+      if (!drag.current && Date.now() - lastTouch.current > 8000) setManual(null);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [manual]);
+  useEffect(() => {
+    const vp = viewport.current;
+    if (!vp) return;
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      scrollTo((manualRef.current ?? yRef.current) - e.deltaY);
+    };
+    vp.addEventListener("wheel", wheel, { passive: false });
+    return () => vp.removeEventListener("wheel", wheel);
+  });
+  const manualRef = useRef(manual);
+  manualRef.current = manual;
+  const yRef = useRef(y);
+  yRef.current = y;
+  const shownY = manual ?? y;
+
   const style = (w: Word): React.CSSProperties => {
     if (allClear) return { opacity: w.index < read ? 0.92 : 0.85 };
     if (w.index < read) {
@@ -169,7 +204,13 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
 
       <div
         ref={viewport}
-        className="relative mx-auto w-full max-w-[min(64rem,88vw)] flex-1 overflow-hidden"
+        onPointerDown={(e) => {
+          drag.current = { start: e.clientY, base: manual ?? y };
+        }}
+        onPointerMove={(e) => drag.current && e.buttons && scrollTo(drag.current.base + (e.clientY - drag.current.start))}
+        onPointerUp={() => (drag.current = null)}
+        onPointerCancel={() => (drag.current = null)}
+        className="relative mx-auto w-full max-w-[min(64rem,88vw)] flex-1 touch-none overflow-hidden"
         style={{ maskImage: "linear-gradient(to bottom, transparent, black 9%, black 88%, transparent)", WebkitMaskImage: "linear-gradient(to bottom, transparent, black 9%, black 88%, transparent)" }}
       >
         {/* When the voice names the passage ("Isaías 53:5"), it shows big in the middle, then settles
@@ -188,7 +229,12 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
             </motion.p>
           </div>
         )}
-        <motion.div ref={content} className="px-2 py-[6vh]" animate={{ y }} transition={{ type: "spring", stiffness: 60, damping: 20, mass: 1 }}>
+        <motion.div
+          ref={content}
+          className="px-2 py-[6vh]"
+          animate={{ y: shownY }}
+          transition={manual != null ? { type: "spring", stiffness: 260, damping: 34 } : { type: "spring", stiffness: 60, damping: 20, mass: 1 }}
+        >
           {panel.reference && !heroRef && (
             <motion.p
               layoutId={`ref-${panel.id}`}

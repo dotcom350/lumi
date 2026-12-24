@@ -9,7 +9,7 @@ import logging
 import socket
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -63,11 +63,32 @@ async def weather(_: Principal = Depends(require_device_or_admin)) -> dict[str, 
 
 
 class NightBody(BaseModel):
+    mode: Literal["auto", "on", "off"] | None = None  # follow the schedule, always on, never
     on: bool | None = None  # on / off now, until the next scheduled change
     clear: bool = False  # back to the schedule
     start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     end: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     mic_off: bool | None = None
+
+
+class GesturesBody(BaseModel):
+    enabled: bool | None = None
+    cursor: Literal["hand", "pointer", "both"] | None = None
+    anchor: Literal["index", "palm"] | None = None
+
+
+@router.post("/devices/{device_id}/gestures")
+async def gestures(device_id: str, body: GesturesBody, p: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """Hand gestures on or off, and how they look, from the display itself."""
+    device_scope(p, device_id)
+    hub = ctx().hub
+    dev = await hub.device_out(device_id)
+    if not dev:
+        raise HTTPException(404, "Device not found")
+    config = dev.config.model_copy(update={k: v for k, v in {
+        "gestures": body.enabled, "gesture_cursor": body.cursor, "gesture_anchor": body.anchor}.items() if v is not None})
+    await hub.update_device(device_id, None, None, config)
+    return config.model_dump()
 
 
 @router.post("/night")
@@ -82,6 +103,8 @@ async def night(body: NightBody, _: Principal = Depends(require_device_or_admin)
         patch["night_end"] = body.end
     if body.mic_off is not None:
         patch["night_mic_off"] = body.mic_off
+    if body.mode:
+        patch["night_mode"] = body.mode
     if body.clear:
         patch.update(night_override="", night_override_at="")
     elif body.on is not None:

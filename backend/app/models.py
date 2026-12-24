@@ -139,6 +139,8 @@ class DeviceConfig(BaseModel):
     volume: int = Field(default=50, ge=0, le=100)
     mic_enabled: bool = True
     gestures: bool = False  # hand gestures with the display's camera (cursor, scroll, media)
+    gesture_cursor: Literal["hand", "pointer", "both"] = "hand"  # a holographic hand, a ring pointer, or both
+    gesture_anchor: Literal["index", "palm"] = "index"  # the pointer at the index fingertip, or the middle of the hand
     input_device: str | None = None
     output_device: str | None = None
     brightness: int | None = Field(default=None, ge=0, le=100)

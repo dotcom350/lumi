@@ -200,6 +200,15 @@ export function TalkButton({ lang, send }: { lang: Lang; send: (msg: unknown) =>
 
   const nightNow = useNightNow();
   const asleep = nightNow && useDisplay.getState().settings?.appearance.night_mic_off !== false;
+  // A wave of the hand (gestures): start a conversation, as the name would.
+  useEffect(() => {
+    const go = () => {
+      if (useDisplay.getState().talk === "off" && !recording.current) void start();
+    };
+    window.addEventListener("lumi:talk", go);
+    return () => window.removeEventListener("lumi:talk", go);
+  }, [start]);
+
   const listening = !agentVoice && wake === "listening" && !asleep;
   const needsTap = !agentVoice && (wake === "needs-tap" || wake === "denied");
   const es = lang === "es";

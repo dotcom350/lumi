@@ -4,12 +4,13 @@ import { useEffect, useRef, useState } from "react";
 
 import { GlassButton } from "@/components/glass/Glass";
 import { api } from "@/lib/api";
-import { isNight } from "@/lib/appearance";
+import { isNight, nightOverride } from "@/lib/appearance";
 import { useDisplay } from "@/lib/store";
 import type { Settings } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export interface NightChange {
+  mode?: "auto" | "on" | "off";
   on?: boolean;
   clear?: boolean;
   start?: string;
@@ -64,9 +65,33 @@ export function NightButton() {
   }, [open]);
 
   if (!a) return null;
-  const overridden = !!a.night_override && !!a.night_override_at;
-  const scheduled = a.night_mode === "auto";
-  const until = night ? a.night_end : a.night_start;
+  const forced = nightOverride(a);
+  // What is chosen: the schedule, or on / off now (until the schedule's next change).
+  const choice: "auto" | "on" | "off" = forced ?? (a.night_mode === "auto" ? "auto" : a.night_mode);
+  const status =
+    choice === "auto"
+      ? night
+        ? es
+          ? `Activo por horario hasta las ${a.night_end}`
+          : `On by schedule until ${a.night_end}`
+        : es
+          ? `Se activa a las ${a.night_start}`
+          : `Starts at ${a.night_start}`
+      : choice === "on"
+        ? es
+          ? forced
+            ? `Activado hasta las ${a.night_end}, luego sigue el horario`
+            : "Siempre activado"
+          : forced
+            ? `On until ${a.night_end}, then the schedule`
+            : "Always on"
+        : es
+          ? forced
+            ? `Desactivado hasta las ${a.night_start}, luego sigue el horario`
+            : "Siempre desactivado"
+          : forced
+            ? `Off until ${a.night_start}, then the schedule`
+            : "Always off";
 
   return (
     <div ref={box} className="relative">
@@ -82,37 +107,42 @@ export function NightButton() {
             exit={{ opacity: 0, y: 8, scale: 0.97 }}
             transition={{ type: "spring", stiffness: 380, damping: 30 }}
           >
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className={cn("grid h-11 w-11 place-items-center rounded-full", night ? "bg-indigo-500" : "bg-white/10")}>
+                {night ? <Moon className="h-5 w-5 fill-white" /> : <Sun className="h-5 w-5" />}
+              </span>
               <div>
                 <p className="text-lg font-semibold">{es ? "Modo noche" : "Night mode"}</p>
-                <p className="text-sm text-white/65">
-                  {night
-                    ? es
-                      ? `Activo hasta las ${until}`
-                      : `On until ${until}`
-                    : scheduled
-                      ? es
-                        ? `Empieza a las ${until}`
-                        : `Starts at ${until}`
-                      : es
-                        ? "Apagado"
-                        : "Off"}
-                </p>
+                <p className="text-sm text-white/70">{status}</p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!night) setOpen(false);
-                  void setNight({ on: !night });
-                }}
-                className={cn(
-                  "flex h-11 items-center gap-2 rounded-full px-4 text-sm font-medium transition",
-                  night ? "bg-white/15 hover:bg-white/25" : "bg-indigo-500/80 hover:bg-indigo-500",
-                )}
-              >
-                {night ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-                {night ? (es ? "Desactivar" : "Turn off") : es ? "Activar" : "Turn on"}
-              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-3 gap-1 rounded-2xl bg-white/5 p-1">
+              {(
+                [
+                  ["auto", es ? "Horario" : "Schedule"],
+                  ["on", es ? "Activado" : "On"],
+                  ["off", es ? "Desactivado" : "Off"],
+                ] as const
+              ).map(([v, text]) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => {
+                    if (v === "auto") void setNight({ clear: true, mode: "auto" });
+                    else {
+                      if (v === "on") setOpen(false);
+                      void setNight({ on: v === "on" });
+                    }
+                  }}
+                  className={cn(
+                    "h-11 rounded-xl text-sm font-medium transition",
+                    choice === v ? (v === "on" ? "bg-indigo-500 text-white shadow" : "bg-white/20 text-white shadow") : "text-white/60 hover:text-white",
+                  )}
+                >
+                  {text}
+                </button>
+              ))}
             </div>
 
             <div className="mt-5 grid grid-cols-2 gap-3">
@@ -143,11 +173,6 @@ export function NightButton() {
               </span>
             </button>
 
-            {overridden && (
-              <button type="button" onClick={() => void setNight({ clear: true })} className="mt-3 w-full text-center text-sm text-white/60 underline-offset-4 hover:underline">
-                {es ? "Volver al horario automático" : "Back to the schedule"}
-              </button>
-            )}
             <p className="mt-3 text-xs text-white/45">{es ? "Gesto: índice y meñique arriba, mantenido, para activar o desactivar." : "Gesture: hold up your index and little finger to turn it on or off."}</p>
           </motion.div>
         )}
