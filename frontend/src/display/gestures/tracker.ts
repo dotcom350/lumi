@@ -25,6 +25,8 @@ export interface TrackerStats {
   lastError: string;
   recoveries: number; // model rebuilt or camera reopened
   video: string; // the camera: ready state, track state, size
+  camera?: string; // the camera in use and its size
+  tried?: string; // cameras tried that gave nothing
 }
 
 const REBUILD_AFTER_ERRORS = 20; // the model failing this many frames in a row is rebuilt
@@ -62,6 +64,19 @@ function askCamera(constraints: MediaStreamConstraints, ms: number): Promise<Med
   });
 }
 
+/** Whether the video shows a picture within the time (a camera can open and send nothing). */
+function firstFrame(video: HTMLVideoElement, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const start = performance.now();
+    const check = () => {
+      if (video.readyState >= 2 && video.videoWidth > 2) return resolve(true);
+      if (performance.now() - start > ms) return resolve(false);
+      window.setTimeout(check, 150);
+    };
+    check();
+  });
+}
+
 export class HandTracker {
   private stream: MediaStream | null = null;
   private video: HTMLVideoElement | null = null;
@@ -93,45 +108,76 @@ export class HandTracker {
     this.loop();
   }
 
-  /** The camera; if its stream ends (Windows suspends it, another app takes it), it's opened again. */
+  /**
+   * The camera: the first one that actually gives pictures. A PC can list several (a virtual one
+   * from OBS or Phone Link, one with its shutter closed) and the default may send nothing, so each
+   * is tried in turn. If its stream ends later (Windows suspends it, another app takes it), it's
+   * opened again.
+   */
   private async openCamera(): Promise<void> {
-    // Asking for the camera can hang (a camera just released, a busy driver): give up after a while
-    // and ask again, the last times with the plainest request.
-    const tries: MediaStreamConstraints[] = [
-      { video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 } }, audio: false },
-      { video: true, audio: false },
-      { video: true, audio: false },
-    ];
-    let stream: MediaStream | null = null;
+    const size = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 30 } };
+    const tried: string[] = [];
     let lastError: unknown = null;
-    for (let i = 0; i < tries.length && !stream && !this.stopped; i++) {
-      this.stage = `opening camera (try ${i + 1})`;
+    const attempt = async (what: string, constraints: MediaStreamConstraints): Promise<boolean> => {
+      if (this.stopped) return false;
+      this.stage = `opening camera: ${what}`;
+      let stream: MediaStream;
       try {
-        stream = await askCamera(tries[i], 10_000);
+        stream = await askCamera(constraints, 10_000);
       } catch (e) {
         lastError = e;
-        this.stats.lastError = `camera: ${(e as Error).name} ${(e as Error).message}`.slice(0, 160);
+        tried.push(`${what}: ${(e as Error).name}`);
         if ((e as Error).name === "NotAllowedError") throw e; // no permission: asking again won't help
-        await new Promise((r) => setTimeout(r, 1500 * (i + 1)));
+        return false;
+      }
+      const track = stream.getVideoTracks()[0];
+      const label = track?.label || what;
+      this.stage = `waiting for pictures: ${label}`;
+      const video = this.video ?? document.createElement("video");
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute("playsinline", "");
+      video.srcObject = stream;
+      void video.play().catch(() => undefined);
+      if (!(await firstFrame(video, 6000)) || this.stopped) {
+        tried.push(`${label}: no pictures`);
+        stream.getTracks().forEach((t) => t.stop());
+        video.srcObject = null;
+        return false;
+      }
+      if (this.stopped) {
+        stream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+      this.stream?.getTracks().forEach((t) => t.stop());
+      this.stream = stream;
+      this.video = video;
+      const set = track?.getSettings?.() ?? {};
+      this.stats.camera = `${label} ${set.width ?? video.videoWidth}x${set.height ?? video.videoHeight}`;
+      track?.addEventListener("ended", () => {
+        if (this.stopped || this.stream !== stream) return;
+        this.stats.lastError = "camera ended";
+        this.stats.recoveries++;
+        window.setTimeout(() => void this.openCamera().catch((e) => (this.stats.lastError = `camera reopen: ${(e as Error).name}`)), 1500);
+      });
+      return true;
+    };
+
+    let ok = await attempt("default", { video: { facingMode: "user", ...size }, audio: false });
+    if (!ok && !this.stopped) {
+      // each camera on its own (labels show once the camera is allowed)
+      const cams = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === "videoinput");
+      for (const [n, cam] of cams.entries()) {
+        if (ok || this.stopped) break;
+        ok = await attempt(cam.label || `camera ${n + 1}`, { video: { deviceId: { exact: cam.deviceId }, ...size }, audio: false });
       }
     }
-    if (!stream) throw lastError ?? new Error("camera unavailable");
-    if (this.stopped) return stream.getTracks().forEach((t) => t.stop());
-    this.stream?.getTracks().forEach((t) => t.stop());
-    this.stream = stream;
-    const video = this.video ?? document.createElement("video");
-    video.muted = true;
-    video.playsInline = true;
-    video.setAttribute("playsinline", "");
-    video.srcObject = stream;
-    await video.play();
-    this.video = video;
-    stream.getVideoTracks()[0]?.addEventListener("ended", () => {
-      if (this.stopped || this.stream !== stream) return;
-      this.stats.lastError = "camera ended";
-      this.stats.recoveries++;
-      window.setTimeout(() => void this.openCamera().catch((e) => (this.stats.lastError = `camera reopen: ${(e as Error).name}`)), 1500);
-    });
+    if (!ok && !this.stopped) ok = await attempt("plain", { video: true, audio: false });
+    this.stats.tried = tried.join("; ").slice(0, 300);
+    if (!ok && !this.stopped) {
+      const e = lastError instanceof Error ? lastError : new Error(`no camera gives pictures (${this.stats.tried})`);
+      throw e;
+    }
   }
 
   /** The model, on the GPU when it can be (CPU otherwise, or when the GPU keeps failing). */

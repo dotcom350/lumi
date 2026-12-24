@@ -146,7 +146,7 @@ async def _on_display_message(device_id: str, conn: Any, msg: dict[str, Any]) ->
         log_gesture_event(device_id, msg)
 
 
-_GESTURE_FIELDS = ("delegate", "frames", "withHands", "errors", "recoveries", "video", "gpu", "lastError")
+_GESTURE_FIELDS = ("delegate", "frames", "withHands", "errors", "recoveries", "camera", "video", "tried", "gpu", "lastError")
 
 
 def log_gesture_event(device_id: str, msg: dict[str, Any]) -> None:
