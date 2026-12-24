@@ -1,4 +1,4 @@
-import { AlertCircle, Mic, MicOff } from "lucide-react";
+import { AlertCircle, Mic, MicOff, Moon } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion, useSpring } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -6,10 +6,12 @@ import { Glass, GlassButton } from "@/components/glass/Glass";
 import { api, authedUrl } from "@/lib/api";
 import { isNight } from "@/lib/appearance";
 import { t } from "@/lib/i18n";
+import { noEmoji } from "@/lib/utils";
 import { mediaPlaying, panelGivesWayTo, useDisplay } from "@/lib/store";
 import type { AssistantPhase, Lang } from "@/lib/types";
 
 import { runLive } from "./live";
+import { useNightNow } from "./NightControl";
 import { supportedWakeWords, WAKE_LABELS } from "./wake/detector";
 import { voiceListener } from "./wake/listener";
 
@@ -196,20 +198,42 @@ export function TalkButton({ lang, send }: { lang: Lang; send: (msg: unknown) =>
     }
   }, [device, agentVoice, micMuted, notify, lang, send, setLevel]);
 
-  const listening = !agentVoice && wake === "listening";
+  const nightNow = useNightNow();
+  const asleep = nightNow && useDisplay.getState().settings?.appearance.night_mic_off !== false;
+  const listening = !agentVoice && wake === "listening" && !asleep;
   const needsTap = !agentVoice && (wake === "needs-tap" || wake === "denied");
-  const label = micMuted && agentVoice ? t(lang, "micMuted") : listening ? `${t(lang, "talk")} · ${t(lang, "wakeOn")} “${wakeLabel}”` : t(lang, "talk");
+  const es = lang === "es";
+  const label =
+    micMuted && agentVoice
+      ? t(lang, "micMuted")
+      : asleep
+        ? es
+          ? "Micrófono dormido (modo noche): no responde al nombre, toca para hablar"
+          : "Microphone asleep (night mode): tap to talk"
+        : listening
+          ? `${t(lang, "talk")} · ${t(lang, "wakeOn")} “${wakeLabel}”`
+          : t(lang, "talk");
 
   return (
     <div className="relative">
       <GlassButton label={label} size="md" active={busy} onClick={start} className="text-white">
         {micMuted && agentVoice ? <MicOff className="h-6 w-6 text-[#ff453a]" /> : <Mic className="h-6 w-6" />}
       </GlassButton>
-      {(listening || needsTap) && (
-        <span
-          aria-hidden
-          className={`pointer-events-none absolute right-1 top-1 h-2.5 w-2.5 rounded-full ring-2 ring-black/30 ${listening ? "bg-[#30d158]" : "bg-[#ff9f0a]"}`}
-        />
+      {/* Green, breathing: it answers to its name. Moon: asleep for the night (a tap still talks).
+          Orange: the microphone needs a tap (or permission) first. */}
+      {listening && (
+        <span aria-hidden className="pointer-events-none absolute right-0.5 top-0.5 grid h-3.5 w-3.5 place-items-center">
+          <span className="absolute h-full w-full animate-ping rounded-full bg-[#30d158]/60" />
+          <span className="h-2.5 w-2.5 rounded-full bg-[#30d158] ring-2 ring-black/30" />
+        </span>
+      )}
+      {asleep && !agentVoice && (
+        <span aria-hidden className="pointer-events-none absolute -right-1 -top-1 grid h-6 w-6 place-items-center rounded-full bg-indigo-500 ring-2 ring-black/30">
+          <Moon className="h-3.5 w-3.5 fill-white text-white" />
+        </span>
+      )}
+      {needsTap && !asleep && (
+        <span aria-hidden className="pointer-events-none absolute right-1 top-1 h-2.5 w-2.5 rounded-full bg-[#ff9f0a] ring-2 ring-black/30" />
       )}
     </div>
   );
@@ -511,7 +535,7 @@ async function recordUtterance(
 
 /** The first part of `text`, in proportion to how much of its audio has played (captions, word lighting). */
 export function spokenPart(text: string, fraction: number): string {
-  const words = text.split(/\s+/).filter(Boolean);
+  const words = noEmoji(text).split(/\s+/).filter(Boolean);
   return words.slice(0, Math.round(words.length * Math.max(0, Math.min(1, fraction)))).join(" ");
 }
 

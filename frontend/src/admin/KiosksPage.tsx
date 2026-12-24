@@ -287,7 +287,7 @@ function KioskCard({ kiosk, devices, apk, onChange }: { kiosk: Kiosk; devices: D
             <div className="flex flex-wrap gap-3">
               <StatusDot ok={kiosk.online} label={kiosk.online ? "Connected" : kiosk.last_seen ? `Last seen ${new Date(kiosk.last_seen * 1000).toLocaleString()}` : "Offline"} />
               <StatusDot ok={s.locked ?? null} label={pendingLock ? `${lockLabel} → ${kiosk.locked ? "locking" : "unlocking"}…` : lockLabel} />
-              {s.battery != null && <span className="text-sm text-muted-foreground">{s.battery}%{s.charging ? " ⚡" : ""}</span>}
+              {s.battery != null && <span className="text-sm text-muted-foreground">{s.battery}%{s.charging ? " (charging)" : ""}</span>}
             </div>
           </div>
         </div>

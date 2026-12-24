@@ -18,6 +18,17 @@ interface Word {
   index: number; // in reading order across the main text and the sections
 }
 
+/** Did the voice name the reference ("Is. 53:5" -> "Isaías 53:5", "Isaías cincuenta y tres")? Its book's
+ *  first letters, or its first number, in what has been said. */
+function mentions(reference: string, said: string): boolean {
+  const spoken = said.split(/\s+/).map(fold).filter(Boolean);
+  const ref = reference.split(/[\s.:,;-]+/).map(fold).filter(Boolean);
+  const book = ref.find((w) => /^\p{L}/u.test(w));
+  const num = ref.find((w) => /^\d+$/.test(w));
+  if (book && spoken.some((w) => w.length >= book.length && w.startsWith(book.slice(0, Math.max(2, Math.min(book.length, 4)))))) return true;
+  return !!num && spoken.includes(num);
+}
+
 function split(text: string, start: number): Word[] {
   return text
     .split(/\s+/)
@@ -77,6 +88,8 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
   }, [voiceStarted, speaking, revealed]);
   const done = read >= target.length;
   const allClear = done || revealed;
+  // The passage's name is being said (the voice has started, the text itself not yet): show it big.
+  const heroRef = !!panel.reference && voiceStarted && read === 0 && !allClear && mentions(panel.reference, speech.text);
 
   // Keep the word being read in the middle of the screen.
   const viewport = useRef<HTMLDivElement>(null);
@@ -159,14 +172,31 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
         className="relative mx-auto w-full max-w-[min(64rem,88vw)] flex-1 overflow-hidden"
         style={{ maskImage: "linear-gradient(to bottom, transparent, black 9%, black 88%, transparent)", WebkitMaskImage: "linear-gradient(to bottom, transparent, black 9%, black 88%, transparent)" }}
       >
-        <motion.div ref={content} className="px-2 py-[6vh]" animate={{ y }} transition={{ type: "spring", stiffness: 60, damping: 20, mass: 1 }}>
-          {panel.reference && (
+        {/* When the voice names the passage ("Isaías 53:5"), it shows big in the middle, then settles
+            above the text as the reading of the text begins. */}
+        {panel.reference && heroRef && (
+          <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
             <motion.p
-              className="mb-4 text-[clamp(1.1rem,3vmin,1.8rem)] font-semibold text-violet-100"
+              layoutId={`ref-${panel.id}`}
+              className="text-center text-[clamp(3rem,12vmin,9rem)] font-semibold leading-none tracking-[-0.02em] text-violet-50"
+              style={{ textShadow: "0 0 60px rgb(196 181 253 / .85), 0 0 18px rgb(165 243 252 / .6)" }}
+              initial={{ opacity: 0, scale: 0.85, filter: "blur(12px)" }}
+              animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+              transition={{ type: "spring", stiffness: 120, damping: 20 }}
+            >
+              {panel.reference}
+            </motion.p>
+          </div>
+        )}
+        <motion.div ref={content} className="px-2 py-[6vh]" animate={{ y }} transition={{ type: "spring", stiffness: 60, damping: 20, mass: 1 }}>
+          {panel.reference && !heroRef && (
+            <motion.p
+              layoutId={`ref-${panel.id}`}
+              className="mb-4 w-fit text-[clamp(1.1rem,3vmin,1.8rem)] font-semibold text-violet-100"
               style={{ textShadow: "0 0 22px rgb(196 181 253 / .7)" }}
-              initial={{ opacity: 0, x: -12 }}
-              animate={voiceStarted || allClear ? { opacity: 1, x: 0 } : { opacity: 0, x: -12 }}
-              transition={{ duration: 0.8 }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: voiceStarted || allClear ? 1 : 0 }}
+              transition={{ type: "spring", stiffness: 120, damping: 20 }}
             >
               {panel.reference}
             </motion.p>

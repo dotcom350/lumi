@@ -180,8 +180,9 @@ function DeviceCard({ device, onChange, onSecret }: { device: Device; onChange: 
         <div>
           <p className="text-[15px]">Hand gestures</p>
           <p className="text-xs text-muted-foreground">
-            Uses the display's front camera, on the device only (no video leaves it). ☝ one finger: cursor, tuck the thumb or hold still on a button to tap ·
-            ✌ two fingers: scroll · ✋ open hand still: play/pause, swipe: next/previous · 🙌 both hands: pause all · 👍/👎 volume · ✊ hold: back.
+            Uses the display's front camera, on the device only (no video leaves it). One finger up: cursor · pinch: tap · pinch and move: scroll ·
+            two fingers: scroll · open hand still: play/pause, swipe: next/previous · both hands open: pause all · thumb up/down: volume · fist held: back ·
+            index and little finger held: night mode.
           </p>
         </div>
         <Switch checked={!!device.config.gestures} onCheckedChange={(v) => setConfig({ gestures: v })} aria-label="Hand gestures" />

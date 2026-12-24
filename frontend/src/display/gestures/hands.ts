@@ -6,15 +6,15 @@
  * model recognised. This file has no DOM or camera in it: `GestureInterpreter` is a state machine
  * fed with frames, so it can be tested.
  *
- *   ☝  one finger up        a cursor follows the fingertip; tuck the thumb in (or hold still on a
- *                           button) to tap
- *   ✌  two fingers up       move the hand up or down to scroll, smoothly
- *   ✋ open hand, still      play / pause (the reading's voice too)
- *   ✋ open hand, swipe      next (to your right) or previous (to your left)
- *   🙌 both hands open      pause everything
- *   👍 / 👎 thumb            volume up / down (keeps going while held)
- *   ✊ fist, held           close what covers the screen (back)
- *   🤟 index + pinky, held  night mode on / off
+ *   one finger up            a cursor follows your hand
+ *   pinch                    thumb and index together: tap; pinch and move up or down: scroll
+ *   two fingers up           move the hand up or down to scroll, smoothly
+ *   open hand, still         play / pause the music
+ *   open hand, swipe         next (to your right) or previous (to your left)
+ *   both hands open          pause everything
+ *   thumb up / down          volume up / down (keeps going while held)
+ *   fist, held               back (never closes a reading or a chart)
+ *   index + pinky, held      night mode on / off
  */
 
 export interface Landmark {
@@ -72,6 +72,8 @@ export function pose(hand: Hand): Pose {
   const middle = extended(lm, 12, 10);
   const ring = extended(lm, 16, 14);
   const pinky = extended(lm, 20, 18);
+  // Thumb and index tip together (index not curled into the palm): the cursor's pinch.
+  if (dist(lm[4], lm[8]) / size(lm) < 0.38 && dist(lm[8], lm[0]) > dist(lm[5], lm[0])) return "point";
   if (index && middle && ring && pinky) return "open";
   if (index && middle && !ring && !pinky) return "two";
   if (index && !middle && !ring && !pinky) return "point";
@@ -134,15 +136,16 @@ const SWIPE_MIN = 0.2; // of the camera's width
 const STILL_MAX = 0.045; // how much an open hand may drift and still count as held still
 const COOLDOWN_MS = 1200;
 const POSE_SETTLE_MS = 120; // a pose must last this long before it counts (no flicker between poses)
-const PRESS_IN = 0.42; // thumb tip to index knuckle, in hand sizes: tucked in…
-const PRESS_OUT = 0.6; // …and out again
+const PINCH_IN = 0.26; // thumb tip to index tip, in hand sizes: pinched…
+const PINCH_OUT = 0.42; // …and let go
+const DRAG_START = 0.035; // a pinch that moves this far (of the screen) scrolls instead of tapping
 
 export class GestureInterpreter {
   cursor: CursorState = { x: 0.5, y: 0.5, visible: false, pressing: false, scrolling: false };
 
   private fx = new OneEuro();
   private fy = new OneEuro();
-  private history: { t: number; x: number; y: number }[] = []; // cursor, for a steady tap position
+  private pinch: { x: number; y: number; lastY: number; dragging: boolean } | null = null;
   private palm: { t: number; x: number; y: number }[] = []; // open hand centre (camera, mirrored)
   private poseNow: Pose | "none" = "none";
   private poseSince = 0;
@@ -152,7 +155,6 @@ export class GestureInterpreter {
   private lastAction = -Infinity;
   private lastSwipe = -Infinity;
   private thumbRepeat = 0;
-  private thumbOut = false; // the thumb has been out since pointing began (a tap needs it out first)
   private scrollY: number | null = null;
   private lastSeen = -Infinity;
 
@@ -174,25 +176,30 @@ export class GestureInterpreter {
     this.settle(p, t);
     const now = this.poseNow;
 
-    // ☝ cursor
+    // One finger up: cursor
     if (now === "point" && hand) {
-      const tip = toScreen(hand.landmarks[8]);
-      const x = this.fx.filter(tip.x, t);
-      const y = this.fy.filter(tip.y, t);
-      this.history.push({ t, x, y });
-      while (this.history.length && t - this.history[0].t > 400) this.history.shift();
-      const ratio = dist(hand.landmarks[4], hand.landmarks[5]) / size(hand.landmarks);
-      if (ratio > PRESS_OUT) this.thumbOut = true;
-      const wasPressing = this.cursor.pressing;
-      const pressing = this.thumbOut && (wasPressing ? ratio < PRESS_OUT : ratio < PRESS_IN);
-      if (pressing && !wasPressing) {
-        // Tucking the thumb pulls the fingertip a little: tap where the cursor was just before.
-        const before = this.history.find((h) => t - h.t <= 180) ?? { x, y };
-        out.push({ type: "click", x: before.x, y: before.y });
+      // The cursor follows the knuckles (they hardly move when you pinch), not the fingertip.
+      const lm = hand.landmarks;
+      const at = toScreen({ x: (lm[5].x + lm[9].x) / 2, y: (lm[5].y + lm[9].y) / 2 });
+      const x = this.fx.filter(at.x, t);
+      const y = this.fy.filter(at.y, t);
+      const ratio = dist(lm[4], lm[8]) / size(lm);
+      const pinched = this.pinch ? ratio < PINCH_OUT : ratio < PINCH_IN;
+      if (pinched && !this.pinch) this.pinch = { x, y, lastY: y, dragging: false };
+      if (pinched && this.pinch) {
+        // Pinch and move: scroll, like dragging the page with a finger.
+        if (!this.pinch.dragging && Math.abs(y - this.pinch.y) > DRAG_START) this.pinch.dragging = true;
+        if (this.pinch.dragging && Math.abs(y - this.pinch.lastY) > 0.002) out.push({ type: "scroll", dy: y - this.pinch.lastY });
+        this.pinch.lastY = y;
       }
-      this.cursor = { x, y, visible: true, pressing, scrolling: false };
+      if (!pinched && this.pinch) {
+        // Let go without moving: a tap, where the pinch began.
+        if (!this.pinch.dragging) out.push({ type: "click", x: this.pinch.x, y: this.pinch.y });
+        this.pinch = null;
+      }
+      this.cursor = { x, y, visible: true, pressing: pinched, scrolling: !!this.pinch?.dragging };
     } else if (now === "two" && hand) {
-      // ✌ scroll: the hand's vertical movement, in screen heights.
+      // Two fingers: scroll, the hand's vertical movement, in screen heights.
       const mid = toScreen({ x: (hand.landmarks[8].x + hand.landmarks[12].x) / 2, y: (hand.landmarks[8].y + hand.landmarks[12].y) / 2 });
       const y = this.fy.filter(mid.y, t);
       const x = this.fx.filter(mid.x, t);
@@ -206,9 +213,9 @@ export class GestureInterpreter {
       this.hideCursor();
     }
     if (now !== "two") this.scrollY = null;
-    if (now !== "point") this.thumbOut = false;
+    if (now !== "point") this.pinch = null;
 
-    // ✋ open hand: swipe, or held still to play / pause
+    // Open hand: swipe, or held still to play / pause
     if (now === "open" && hand) {
       const c = hand.landmarks[9];
       this.palm.push({ t, x: 1 - c.x, y: c.y });
@@ -235,16 +242,16 @@ export class GestureInterpreter {
       this.palm = [];
     }
 
-    // 👍 👎 volume, repeating while held
+    // Thumb up / down: volume, repeating while held
     if ((now === "thumb_up" || now === "thumb_down") && t - this.poseSince >= HOLD_THUMB_MS && t - this.thumbRepeat >= THUMB_REPEAT_MS) {
       this.thumbRepeat = t;
       out.push({ type: "volume", step: now === "thumb_up" ? 1 : -1 });
     }
 
-    // ✊ held: back
+    // Fist held: back
     if (now === "fist" && this.held("fist", t, HOLD_FIST_MS)) out.push({ type: "back" });
 
-    // 🤟 held: night mode on / off
+    // Index and little finger held: night mode on / off
     if (now === "rock" && this.held("rock", t, HOLD_FIST_MS)) out.push({ type: "night" });
 
     return out;

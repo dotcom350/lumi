@@ -17,13 +17,14 @@ export interface NightChange {
   mic_off?: boolean;
 }
 
-/** Night mode from the display (the moon button, the 🤟 gesture): saved for every display. */
+/** Night mode from the display (the moon button, the index-and-pinky gesture): saved for every display. */
 export async function setNight(change: NightChange): Promise<void> {
   const st = useDisplay.getState();
   try {
     const appearance = await api.post<Settings["appearance"]>("/api/night", change);
     const now = useDisplay.getState().settings;
     if (now) st.set({ settings: { ...now, appearance } });
+    if (change.on) window.dispatchEvent(new Event("lumi:rest"));
   } catch (e) {
     st.notify((e as Error).message, "error");
   }
@@ -100,7 +101,10 @@ export function NightButton() {
               </div>
               <button
                 type="button"
-                onClick={() => void setNight({ on: !night })}
+                onClick={() => {
+                  if (!night) setOpen(false);
+                  void setNight({ on: !night });
+                }}
                 className={cn(
                   "flex h-11 items-center gap-2 rounded-full px-4 text-sm font-medium transition",
                   night ? "bg-white/15 hover:bg-white/25" : "bg-indigo-500/80 hover:bg-indigo-500",
@@ -144,7 +148,7 @@ export function NightButton() {
                 {es ? "Volver al horario automático" : "Back to the schedule"}
               </button>
             )}
-            <p className="mt-3 text-xs text-white/45">{es ? "Gesto: 🤟 mantenido para activar o desactivar." : "Gesture: hold 🤟 to turn it on or off."}</p>
+            <p className="mt-3 text-xs text-white/45">{es ? "Gesto: índice y meñique arriba, mantenido, para activar o desactivar." : "Gesture: hold up your index and little finger to turn it on or off."}</p>
           </motion.div>
         )}
       </AnimatePresence>

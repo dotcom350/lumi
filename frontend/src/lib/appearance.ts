@@ -46,7 +46,7 @@ export function isNight(s: Settings["appearance"], now = new Date()) {
   // Asked by voice: on until the next night end, off until the next night start, on this
   // device's own clock (the user's local time, not the server's).
   const at = s.night_override_at ? new Date(s.night_override_at) : null;
-  if (s.night_override && at && !Number.isNaN(at.getTime()) && now >= at) {
+  if (s.night_override && at && !Number.isNaN(at.getTime())) {
     const until = nextClock(at, parse(s.night_override === "on" ? s.night_end : s.night_start));
     if (now < until) return s.night_override === "on";
   }

@@ -9,6 +9,7 @@
  */
 import { tokens } from "@/lib/api";
 import { wsUrl } from "@/lib/socket";
+import { noEmoji } from "@/lib/utils";
 import { mediaPlaying, panelGivesWayTo, type SpeechControl, useDisplay } from "@/lib/store";
 
 import { voiceListener } from "./wake/listener";
@@ -25,6 +26,7 @@ const CONNECT_MS = 6000;
 const FOLLOW_MAX_MS = 30000;
 const ECHO_TAIL_MS = 350; // the room still rings with Lumi's voice a moment after it stops
 const BARGE_IN_MARGIN = 0.15; // ~9 dB over the echo: someone is talking over Lumi
+const TEXT_LEAD_S = 0.9; // how far the transcript of the voice trails its audio
 const PLAY_TOOLS = new Set(["play_music", "play_playlist", "play_youtube", "play_radio", "media_control"]);
 
 type ServerMsg =
@@ -184,14 +186,29 @@ export async function runLive(opts: {
     const progress = newTurn ? null : progressNow();
     const moved = progress != null && Math.abs((sp.progress ?? -1) - progress) > 0.004;
     if (!newTurn && text === sp.text && sp.paused === out.isPaused && !moved) return;
-    set({ speech: { text, turn: sp.turn + (newTurn ? 1 : 0), progress, paused: out.isPaused } });
+    set({ speech: { text: noEmoji(text), turn: sp.turn + (newTurn ? 1 : 0), progress, paused: out.isPaused } });
   };
   /** The words heard up to now (also after going back in the reply). */
+  // Its transcript reaches us after the audio it belongs to (by about a second), so each piece is
+  // shown that much earlier; and between two pieces the new words come out one by one, at the pace
+  // of the voice, instead of in a lump.
   const heardText = () => {
     if (!out.playing) return marks.length ? marks[marks.length - 1].text : shown;
-    const heardUpTo = out.playedSeconds + 0.12;
-    let text = "";
-    for (const m of marks) if (m.at <= heardUpTo) text = m.text;
+    const heardUpTo = out.playedSeconds + TEXT_LEAD_S;
+    let i = -1;
+    for (let k = 0; k < marks.length; k++) if (marks[k].at <= heardUpTo) i = k;
+    if (i < 0) return "";
+    const cur = marks[i];
+    const next = marks[i + 1];
+    if (!next || !next.text.startsWith(cur.text) || next.at <= cur.at) return cur.text;
+    const more = next.text.slice(cur.text.length).split(/(\s+)/);
+    const words = more.filter((w) => w.trim()).length;
+    const n = Math.floor(words * Math.min(1, (heardUpTo - cur.at) / (next.at - cur.at)));
+    let text = cur.text;
+    for (let k = 0, seen = 0; k < more.length && seen < n; k++) {
+      text += more[k];
+      if (more[k].trim()) seen++;
+    }
     return text;
   };
   const ctl: SpeechControl = {

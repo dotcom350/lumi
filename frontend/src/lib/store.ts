@@ -4,6 +4,7 @@ import type { WakeStatus } from "@/display/wake/listener";
 
 import type { SocketStatus } from "./socket";
 import type { AssistantState, Device, MediaSnapshot, Panel, Settings, Timer } from "./types";
+import { noEmoji } from "./utils";
 
 export type Talk = "off" | "listening" | "thinking" | "speaking";
 export type Screen = "auto" | "home" | "weather" | "search" | "timers" | "queue";
@@ -74,6 +75,8 @@ interface DisplayState {
   speech: Speech;
   /** Pause / resume / stop the reply being spoken (set by whoever plays it). */
   speechCtl: SpeechControl | null;
+  /** Hand gestures: off, on (camera running) or a hand in view. */
+  gestures: "off" | "on" | "hand";
   /** The screen to go back to once a conversation that opened another one (weather) is over. */
   returnTo: Screen | null;
   set: (patch: Partial<DisplayState>) => void;
@@ -104,12 +107,13 @@ export const useDisplay = create<DisplayState>((set) => ({
   searchTab: null,
   toast: null,
   panel: null,
+  gestures: "off",
   speech: { text: "", turn: 0, progress: null, paused: false },
   speechCtl: null,
   returnTo: null,
   set: (patch) => set(patch),
   navigate: (screen) => set({ screen, sleeping: false }),
-  notify: (message, tone = "info") => set({ toast: { id: Date.now(), message, tone } }),
+  notify: (message, tone = "info") => set({ toast: { id: Date.now(), message: noEmoji(message), tone } }),
 }));
 
 /** Current playback position from a (position, timestamp) anchor reported by the real player. */
@@ -125,10 +129,13 @@ export function mediaPlaying(media: MediaSnapshot | null | undefined) {
 }
 
 /** Tools that keep an open panel up (they belong to it, or don't change the screen); any other closes it. */
-const PANEL_TOOLS = new Set(["get_market", "run_skill", "get_time", "set_volume", "media_control", "now_playing", "list_timers", "end_conversation", "video_fullscreen"]);
+const PANEL_TOOLS = new Set(["get_market", "run_skill", "get_time", "set_volume", "media_control", "now_playing", "list_timers", "end_conversation", "video_fullscreen", "night_mode", "set_timer", "set_alarm", "save_favorite", "stop_alarm"]);
 
 /** The assistant did something else (music, weather, a screen): the panel gives way. */
+// A reading stays until it is closed on purpose: only these (another screen, a video) take its place.
+const SCREEN_TOOLS = new Set(["show_screen", "get_weather", "play_youtube", "show_timers", "close_panel"]);
+
 export function panelGivesWayTo(tool: string) {
   const { panel, set } = useDisplay.getState();
-  if (panel && !PANEL_TOOLS.has(tool)) set({ panel: null });
+  if (panel?.kind === "reading" ? SCREEN_TOOLS.has(tool) : panel && !PANEL_TOOLS.has(tool)) set({ panel: null });
 }

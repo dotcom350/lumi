@@ -22,7 +22,7 @@ import { Pairing } from "./Pairing";
 import { SearchScreen } from "./Search";
 import { MarketView } from "./panels/MarketView";
 import { ReadingView } from "./panels/ReadingView";
-import { HandControl } from "./gestures/HandControl";
+import { GestureBadge, HandControl } from "./gestures/HandControl";
 import { NightButton } from "./NightControl";
 import { TimersOverlay } from "./TimersOverlay";
 import { voiceListener } from "./wake/listener";
@@ -199,10 +199,20 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
     };
     const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"];
     events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
+    // Night mode just turned on (button, gesture): rest at once, a moment after the tap.
+    const rest = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        setIdle(true);
+        useDisplay.getState().navigate("auto");
+      }, 1200);
+    };
+    window.addEventListener("lumi:rest", rest);
     reset();
     return () => {
       clearTimeout(timer);
       events.forEach((e) => window.removeEventListener(e, reset));
+      window.removeEventListener("lumi:rest", rest);
     };
   }, [timeout]);
 
@@ -214,8 +224,23 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
   const panelKind = s.panel?.kind;
   useEffect(() => {
     if (!panelId || busy) return;
-    const id = window.setTimeout(() => useDisplay.getState().set({ panel: null }), panelKind === "reading" ? 25_000 : 18_000);
-    return () => clearTimeout(id);
+    // A good while after the voice ends; touching it (or a hand in front of it) starts the wait again.
+    const wait = panelKind === "reading" ? 4 * 60_000 : 90_000;
+    let id = window.setTimeout(() => useDisplay.getState().set({ panel: null }), wait);
+    let last = 0;
+    const touched = () => {
+      const now = Date.now();
+      if (now - last < 1000) return;
+      last = now;
+      clearTimeout(id);
+      id = window.setTimeout(() => useDisplay.getState().set({ panel: null }), wait);
+    };
+    const events = ["pointerdown", "pointermove", "wheel", "keydown"];
+    events.forEach((e) => window.addEventListener(e, touched, { passive: true }));
+    return () => {
+      clearTimeout(id);
+      events.forEach((e) => window.removeEventListener(e, touched));
+    };
   }, [panelId, panelKind, busy]);
   const returnTo = s.returnTo;
   useEffect(() => {
@@ -349,6 +374,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
           className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-30 flex gap-2"
           animate={{ opacity: idle && view !== "ambient" ? 0 : 1 }}
         >
+          <GestureBadge />
           <NightButton />
           <TalkButton lang={lang} send={send} />
         </motion.div>

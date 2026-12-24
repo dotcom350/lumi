@@ -11,7 +11,11 @@ import { setNight } from "../NightControl";
 import { type CursorState, type GestureEvent, GestureInterpreter } from "./hands";
 import { hasCamera, HandTracker } from "./tracker";
 
-const DWELL_MS = 1300; // holding the cursor still on a button taps it
+// The hand drawn on screen: wrist to each fingertip, and across the knuckles.
+const BONES = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [0, 17, 18, 19, 20], [5, 9, 13, 17]];
+type Pt = { x: number; y: number };
+/** Camera to screen without clamping (the drawn hand may reach past the edges). */
+const place = (p: Pt): Pt => ({ x: ((1 - p.x - 0.18) / 0.64) * innerWidth, y: ((p.y - 0.12) / 0.6) * innerHeight });
 const INTERACTIVE = 'button, a[href], [role="button"], [role="slider"], [role="switch"], [role="tab"], input, select, label';
 
 /** Where a tap would land: the button (or link…) under the point, if any. */
@@ -63,9 +67,8 @@ export function HandControl() {
   controlRef.current = control;
 
   const [cursor, setCursor] = useState<CursorState>({ x: 0.5, y: 0.5, visible: false, pressing: false, scrolling: false });
-  const [dwell, setDwell] = useState(0);
+  const [drawn, setDrawn] = useState<Pt[][]>([]); // the hands in view, on screen
   const [toast, setToast] = useState<Toast | null>(null);
-  const [tracking, setTracking] = useState(false);
   const [taps, setTaps] = useState(0);
 
   // The cursor glides: one spring for the dot, softer ones for its trail.
@@ -83,9 +86,7 @@ export function HandControl() {
     let cancelled = false;
     const brain = new GestureInterpreter();
     let hover: HTMLElement | null = null;
-    let dwellOn: HTMLElement | null = null;
-    let dwellSince = 0;
-    let dwellDone = false;
+    let smooth: Pt[][] = [];
     let velocity = 0; // scroll, px per frame (keeps gliding after the hand stops)
     let scroller: HTMLElement | null = null;
     let raf = 0;
@@ -125,12 +126,9 @@ export function HandControl() {
           break;
         }
         case "toggle":
-          // The reading's voice first, then what plays.
-          if (st.speechCtl && voiceActive(st)) {
-            if (st.speech.paused) st.speechCtl.resume();
-            else st.speechCtl.pause();
-            say(st.speech.paused ? <Play /> : <Pause />, st.speech.paused ? (es ? "Continuar" : "Resume") : es ? "Pausa" : "Pause");
-          } else if (st.media?.active || np) {
+          // Music only: a hand raised in front of a reading must not stop it (its own button does).
+          if (st.panel || (st.speechCtl && voiceActive(st))) break;
+          if (st.media?.active || np) {
             const playing = mediaPlaying(st.media);
             void controlRef.current("toggle");
             say(playing ? <Pause /> : <Play />, playing ? (es ? "Pausa" : "Pause") : es ? "Reproducir" : "Play");
@@ -162,7 +160,9 @@ export function HandControl() {
           break;
         }
         case "back":
-          if (st.panel || st.videoFull || st.timerFull || st.screen !== "auto") {
+          // A reading or a chart stays until you close it yourself (its close button, a pinch on it, or by voice).
+          if (st.panel) break;
+          if (st.videoFull || st.timerFull || st.screen !== "auto") {
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
             if (st.timerFull) st.set({ timerFull: false });
             say(<Undo2 />, es ? "Atrás" : "Back");
@@ -190,25 +190,18 @@ export function HandControl() {
         prev.visible === c.visible && prev.pressing === c.pressing && prev.scrolling === c.scrolling && prev.x === c.x && prev.y === c.y ? prev : { ...c },
       );
 
-      // Hover glow, and a tap after holding still on a button.
-      const target = c.visible && !c.scrolling ? targetAt(px, py) : null;
-      setHover(target);
-      if (target !== dwellOn) {
-        dwellOn = target;
-        dwellSince = t;
-        dwellDone = false;
-      }
-      if (target && !dwellDone && !c.pressing) {
-        const p = Math.min(1, (t - dwellSince) / DWELL_MS);
-        setDwell(p > 0.25 ? p : 0);
-        if (p >= 1) {
-          dwellDone = true;
-          setDwell(0);
-          tapAt(px, py);
-          setTaps((n) => n + 1);
-        }
-      } else setDwell(0);
-      if (events.some((e) => e.type === "click")) dwellDone = true;
+      // What a pinch would tap lights up.
+      setHover(c.visible && !c.scrolling ? targetAt(px, py) : null);
+
+      // The hands in view, drawn on screen (smoothed: the camera's points shiver a little).
+      const next = hands.map((h, i) => h.landmarks.map((p, j) => {
+        const q = place(p);
+        const old = smooth[i]?.[j];
+        return old ? { x: old.x + (q.x - old.x) * 0.55, y: old.y + (q.y - old.y) * 0.55 } : q;
+      }));
+      if (next.length || smooth.length) setDrawn(next);
+      if (!!next.length !== !!smooth.length) useDisplay.getState().set({ gestures: next.length ? "hand" : "on" });
+      smooth = next;
 
       events.forEach(act);
     });
@@ -221,7 +214,10 @@ export function HandControl() {
       if (cancelled) return;
       try {
         await tracker.start();
-        if (!cancelled) setTracking(true);
+        if (!cancelled) {
+          useDisplay.getState().set({ gestures: "on" });
+          say(<HandIcon />, es ? "Gestos activados: muestra la mano" : "Gestures on: show your hand");
+        }
       } catch (e) {
         if (cancelled) return;
         const denied = (e as Error).name === "NotAllowedError";
@@ -245,7 +241,8 @@ export function HandControl() {
       tracker.stop();
       cancelAnimationFrame(raf);
       setHover(null);
-      setTracking(false);
+      setDrawn([]);
+      useDisplay.getState().set({ gestures: "off" });
       setCursor((c) => ({ ...c, visible: false }));
     };
   }, [enabled, es, mx, my]);
@@ -257,16 +254,39 @@ export function HandControl() {
   }, [toast]);
 
   if (!enabled) return null;
-  const R = 22;
-  const C = 2 * Math.PI * R;
   return (
     <>
-      {/* The camera is on: a small hand at the corner (and the gesture just recognised). */}
-      {tracking && (
-        <div className="pointer-events-none fixed left-4 top-4 z-[79] grid h-8 w-8 place-items-center rounded-full bg-black/25 text-white/50 backdrop-blur-md" aria-hidden>
-          <HandIcon className="h-4 w-4" />
-        </div>
-      )}
+      {/* Your hands, floating on the screen as you move them. */}
+      <AnimatePresence>
+        {drawn.length > 0 && (
+          <motion.svg
+            className="pointer-events-none fixed inset-0 z-[78] h-full w-full"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: cursor.visible ? 0.28 : 0.6 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.35 }}
+            style={{ filter: "drop-shadow(0 0 10px rgb(103 232 249 / .8))" }}
+            aria-hidden
+          >
+            <defs>
+              <linearGradient id="hand-ink" x1="0" x2="1" y1="0" y2="1">
+                <stop offset="0%" stopColor="#a5f3fc" />
+                <stop offset="100%" stopColor="#c4b5fd" />
+              </linearGradient>
+            </defs>
+            {drawn.map((pts, i) => (
+              <g key={i}>
+                {BONES.map((chain, k) => (
+                  <polyline key={k} points={chain.map((j) => `${pts[j]?.x ?? 0},${pts[j]?.y ?? 0}`).join(" ")} fill="none" stroke="url(#hand-ink)" strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" />
+                ))}
+                {pts.map((p, j) => (
+                  <circle key={j} cx={p.x} cy={p.y} r={j % 4 === 0 && j ? 7 : 4.5} fill="white" fillOpacity={j % 4 === 0 && j ? 0.95 : 0.7} />
+                ))}
+              </g>
+            ))}
+          </motion.svg>
+        )}
+      </AnimatePresence>
       <AnimatePresence>
         {toast && (
           <motion.div
@@ -298,11 +318,6 @@ export function HandControl() {
                 style={{ backdropFilter: "blur(2px)" }}
               />
               <span className="absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_10px_white]" />
-              {dwell > 0 && (
-                <svg className="absolute -translate-x-1/2 -translate-y-1/2" width={2 * R + 8} height={2 * R + 8} viewBox={`0 0 ${2 * R + 8} ${2 * R + 8}`}>
-                  <circle cx={R + 4} cy={R + 4} r={R} fill="none" stroke="rgb(165 243 252)" strokeWidth={3} strokeLinecap="round" strokeDasharray={C} strokeDashoffset={C * (1 - dwell)} transform={`rotate(-90 ${R + 4} ${R + 4})`} />
-                </svg>
-              )}
               {taps > 0 && (
                 <motion.span
                   key={taps}
@@ -317,5 +332,27 @@ export function HandControl() {
         )}
       </AnimatePresence>
     </>
+  );
+}
+
+/** Next to the microphone: the camera is watching for gestures, lit (and waving) while it sees a hand. */
+export function GestureBadge() {
+  const state = useDisplay((s) => s.gestures);
+  const es = useDisplay((s) => s.settings?.general.language) === "es";
+  if (state === "off") return null;
+  const seen = state === "hand";
+  return (
+    <motion.div
+      className="glass grid h-14 w-14 place-items-center rounded-full"
+      role="status"
+      aria-label={seen ? (es ? "Mano detectada" : "Hand detected") : es ? "Gestos activados" : "Gestures on"}
+      title={seen ? (es ? "Mano detectada" : "Hand detected") : es ? "Gestos activados" : "Gestures on"}
+      animate={seen ? { color: "rgb(165 243 252)", boxShadow: "0 0 26px rgb(165 243 252 / .65)" } : { color: "rgba(255,255,255,0.55)", boxShadow: "0 0 0 rgb(0 0 0 / 0)" }}
+      transition={{ type: "spring", stiffness: 300, damping: 20 }}
+    >
+      <motion.span animate={seen ? { rotate: [0, 20, -12, 16, 0], scale: 1.12 } : { rotate: 0, scale: 1 }} transition={{ duration: 0.9 }}>
+        <HandIcon className="h-6 w-6" />
+      </motion.span>
+    </motion.div>
   );
 }

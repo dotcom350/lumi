@@ -21,7 +21,7 @@ const ICONS: Record<string, { mark: string; bg: string }> = {
   DOGE: { mark: "Ð", bg: "#c2a633" },
   USDT: { mark: "₮", bg: "#26a17b" },
   USDC: { mark: "$", bg: "#2775ca" },
-  XRP: { mark: "✕", bg: "#23292f" },
+  XRP: { mark: "X", bg: "#23292f" },
   LTC: { mark: "Ł", bg: "#345d9d" },
   ADA: { mark: "₳", bg: "#0033ad" },
   BNB: { mark: "◆", bg: "#f3ba2f" },

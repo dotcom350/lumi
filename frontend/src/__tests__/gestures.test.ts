@@ -3,14 +3,14 @@ import { describe, expect, it } from "vitest";
 import { GestureInterpreter, type Hand, pose } from "@/display/gestures/hands";
 
 /** A synthetic hand: which fingers are out (index, middle, ring, pinky), the thumb out or tucked, where. */
-function hand(fingers: [boolean, boolean, boolean, boolean], opts: { thumb?: "out" | "in"; dx?: number; dy?: number; gesture?: string } = {}): Hand {
+function hand(fingers: [boolean, boolean, boolean, boolean], opts: { thumb?: "out" | "in" | "pinch"; dx?: number; dy?: number; gesture?: string } = {}): Hand {
   const dx = opts.dx ?? 0;
   const dy = opts.dy ?? 0;
   const pt = (x: number, y: number) => ({ x: 0.5 + x + dx, y: y + dy });
   const lm = [pt(0, 0.8)];
   // thumb 1–4
   lm.push(pt(-0.05, 0.75), pt(-0.09, 0.7), pt(-0.12, 0.66));
-  lm.push(opts.thumb === "in" ? pt(-0.04, 0.6) : pt(-0.16, 0.62));
+  lm.push(opts.thumb === "in" ? pt(-0.04, 0.6) : opts.thumb === "pinch" ? pt(-0.035, 0.51) : pt(-0.16, 0.62));
   [-0.04, 0, 0.04, 0.08].forEach((x, i) => {
     const out = fingers[i];
     lm.push(pt(x, 0.65), pt(x, out ? 0.58 : 0.6), pt(x, out ? 0.54 : 0.66), pt(x, out ? 0.5 : 0.68));
@@ -49,17 +49,21 @@ describe("gestures", () => {
     expect(events).toEqual(["next"]); // the hand moves to the user's right (mirrored)
   });
 
-  it("pointing moves a cursor; tucking the thumb taps", () => {
+  it("pointing moves a cursor; a pinch taps where it began", () => {
     const g = new GestureInterpreter();
     run(g, () => [hand(POINT)], 0, 400);
     expect(g.cursor.visible).toBe(true);
-    const events = run(g, () => [hand(POINT, { thumb: "in" })], 450, 600);
-    expect(events).toEqual(["click"]);
+    expect(run(g, () => [hand(POINT, { thumb: "pinch" })], 450, 700)).toEqual([]);
+    expect(g.cursor.pressing).toBe(true);
+    expect(run(g, () => [hand(POINT)], 750, 900)).toEqual(["click"]);
   });
 
-  it("a thumb tucked from the start never taps", () => {
+  it("pinch and move scrolls instead of tapping", () => {
     const g = new GestureInterpreter();
-    expect(run(g, () => [hand(POINT, { thumb: "in" })], 0, 1000)).toEqual([]);
+    run(g, () => [hand(POINT)], 0, 400);
+    const moving = run(g, (t) => [hand(POINT, { thumb: "pinch", dy: -(t - 450) / 2000 })], 450, 1200);
+    expect(moving.filter((e) => e === "scroll").length).toBeGreaterThan(3);
+    expect(run(g, () => [hand(POINT, { dy: -0.375 })], 1250, 1400)).not.toContain("click");
   });
 
   it("two fingers scroll", () => {
@@ -73,7 +77,7 @@ describe("gestures", () => {
     expect(run(g, () => [hand(OPEN, { dx: -0.2 }), hand(OPEN, { dx: 0.2 })], 0, 1500)).toEqual(["pause_all"]);
   });
 
-  it("🤟 held toggles night mode, once", () => {
+  it("index and little finger held toggle night mode, once", () => {
     const g = new GestureInterpreter();
     expect(run(g, () => [hand([true, false, false, true])], 0, 3000)).toEqual(["night"]);
   });
