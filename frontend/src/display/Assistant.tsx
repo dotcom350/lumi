@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Glass, GlassButton } from "@/components/glass/Glass";
 import { api, authedUrl } from "@/lib/api";
+import { isNight } from "@/lib/appearance";
 import { t } from "@/lib/i18n";
 import { mediaPlaying, panelGivesWayTo, useDisplay } from "@/lib/store";
 import type { AssistantPhase, Lang } from "@/lib/types";
@@ -238,7 +239,18 @@ export function WakeWord({ lang, send }: { lang: Lang; send: (msg: unknown) => v
   const playing = useDisplay((s) => mediaPlaying(s.media));
   const base = 1 - (voice?.wake_sensitivity ?? 0.5);
   const threshold = Math.round((playing ? Math.max(0.2, Math.min(base, base * 0.7)) : base) * 100) / 100;
-  const enabled = !!device && !!voice && voice.display_wake_word !== false && device.config.mic_enabled !== false && !micMuted && !agentVoice && (words.length > 0 || !!wakeName);
+  // Night mode with "microphone sleeps at night": no wake word until morning (a tap still talks).
+  const appearance = useDisplay((s) => s.settings?.appearance);
+  const [nightNow, setNightNow] = useState(() => !!appearance && isNight(appearance));
+  useEffect(() => {
+    if (!appearance) return;
+    const check = () => setNightNow(isNight(appearance));
+    check();
+    const id = window.setInterval(check, 20_000);
+    return () => clearInterval(id);
+  }, [appearance]);
+  const micSleeps = nightNow && appearance?.night_mic_off !== false;
+  const enabled = !!device && !!voice && voice.display_wake_word !== false && device.config.mic_enabled !== false && !micMuted && !agentVoice && !micSleeps && (words.length > 0 || !!wakeName);
   const label = [...(wakeName ? [wakeName] : []), ...words.map((w) => WAKE_LABELS[w])].map((w) => `“${w}”`).join(" / ");
 
   useEffect(() => voiceListener.subscribe((wake) => set({ wake })), [set]);
@@ -347,7 +359,7 @@ const PLAY_TOOLS = new Set(["play_music", "play_playlist", "play_youtube", "play
 
 /** Music or a video is (about to be) playing: the next words heard are likely to come from it. */
 function mediaOn(reply: Reply) {
-  const started = reply.actions?.some((a) => a.result?.ok !== false && (PLAY_TOOLS.has(a.tool) || (a.tool === "media_control" && /play|resume/.test(String(a.args?.action)))));
+  const started = reply.actions?.some((a) => a.result?.ok !== false && (PLAY_TOOLS.has(a.tool) || (a.tool === "night_mode" && a.args?.on) || (a.tool === "media_control" && /play|resume/.test(String(a.args?.action)))));
   return !!started || mediaPlaying(useDisplay.getState().media);
 }
 
@@ -533,6 +545,9 @@ async function playReply(path: string, send: (msg: unknown) => void, onLevel: (v
     speechCtl: {
       pause: () => audio.pause(),
       resume: () => void audio.play().catch(() => undefined),
+      seek: (fraction: number) => {
+        if (audio.duration) audio.currentTime = fraction * audio.duration;
+      },
       stop: () => {
         audio.pause();
         audio.dispatchEvent(new Event("ended"));

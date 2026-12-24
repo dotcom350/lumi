@@ -103,6 +103,7 @@ public class MainActivity extends Activity {
     private int cornerTaps;
     private long cornerFirstTap;
     private PermissionRequest pendingMic;
+    private java.util.List<String> pendingResources = new java.util.ArrayList<>();
     private boolean askedHome;
 
     // ------------------------------------------------------------------ lifecycle
@@ -177,9 +178,11 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         if (requestCode == REQ_MIC && pendingMic != null) {
-            boolean ok = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
-            if (ok) pendingMic.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-            else pendingMic.deny();
+            // Grant what the page asked for and Android now allows (the microphone and/or the camera).
+            java.util.List<String> ok = new java.util.ArrayList<>();
+            for (String r : pendingResources) if (checkSelfPermission(androidPermission(r)) == PackageManager.PERMISSION_GRANTED) ok.add(r);
+            if (ok.isEmpty()) pendingMic.deny();
+            else pendingMic.grant(ok.toArray(new String[0]));
             pendingMic = null;
         }
     }
@@ -375,20 +378,38 @@ public class MainActivity extends Activity {
         w.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(PermissionRequest request) {
-                boolean audioOnly = true;
-                for (String r : request.getResources()) audioOnly &= PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r);
-                if (!audioOnly || !sameOrigin(request.getOrigin(), prefs.serverUrl())) {
+                // Only the Lumi server, and only the microphone (voice) and the camera (hand gestures).
+                if (!sameOrigin(request.getOrigin(), prefs.serverUrl())) {
                     request.deny();
                     return;
                 }
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                java.util.List<String> wanted = new java.util.ArrayList<>();
+                java.util.List<String> ask = new java.util.ArrayList<>();
+                for (String r : request.getResources()) {
+                    String perm = androidPermission(r);
+                    if (perm == null) {
+                        request.deny();
+                        return;
+                    }
+                    wanted.add(r);
+                    if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) ask.add(perm);
+                }
+                if (ask.isEmpty()) {
+                    request.grant(wanted.toArray(new String[0]));
                 } else {
                     pendingMic = request;
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                    pendingResources = wanted;
+                    requestPermissions(ask.toArray(new String[0]), REQ_MIC);
                 }
             }
         });
+    }
+
+    /** The Android permission behind a WebView capture request, or null for anything else. */
+    private static String androidPermission(String resource) {
+        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) return Manifest.permission.RECORD_AUDIO;
+        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) return Manifest.permission.CAMERA;
+        return null;
     }
 
     private static boolean sameOrigin(Uri u, String server) {

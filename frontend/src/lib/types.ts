@@ -29,6 +29,9 @@ export interface Settings {
     night_mode: "off" | "auto" | "on";
     night_start: string;
     night_end: string;
+    night_mic_off: boolean;
+    night_override: "" | "on" | "off";
+    night_override_at: string;
     visualizer: boolean;
   };
   audio: { default_volume: number; ducking_enabled: boolean; ducking_level: number; activation_sound: boolean };
@@ -91,6 +94,8 @@ export interface Settings {
 export interface DeviceConfig {
   volume: number;
   mic_enabled: boolean;
+  /** Hand gestures with the device's camera. */
+  gestures?: boolean;
   input_device: string | null;
   output_device: string | null;
   brightness: number | null;

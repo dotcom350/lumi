@@ -64,6 +64,8 @@ final class KioskLock {
         try {
             dpm.setPermissionGrantState(admin, c.getPackageName(), Manifest.permission.RECORD_AUDIO,
                     DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED);
+            dpm.setPermissionGrantState(admin, c.getPackageName(), Manifest.permission.CAMERA,
+                    DevicePolicyManager.PERMISSION_GRANT_STATE_GRANTED);
             dpm.setGlobalSetting(admin, Settings.Global.STAY_ON_WHILE_PLUGGED_IN,
                     String.valueOf(BatteryManager.BATTERY_PLUGGED_AC | BatteryManager.BATTERY_PLUGGED_USB | BatteryManager.BATTERY_PLUGGED_WIRELESS));
         } catch (RuntimeException e) {

@@ -261,6 +261,26 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "night_mode",
+            "description": "Turn night mode on ('activa el modo noche', 'a dormir', 'buenas noches, Lumi') or off "
+                           "('desactiva el modo noche', 'despierta'). On: dark dim screen and the microphone sleeps "
+                           "(no wake word) until the scheduled night end; off: normal until the next scheduled night start.",
+            "parameters": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "close_panel",
+            "description": "Close what is shown full screen over the display: the market chart, a reading, the timers "
+                           "screen or a full-screen video ('cierra la gráfica', 'quita eso', 'cierra eso', 'ya está'). "
+                           "Playback continues.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "display_sleep",
             "description": "Turn the display off (sleep) or wake it. Playback continues.",
             "parameters": {"type": "object", "properties": {"sleep": {"type": "boolean"}}, "required": ["sleep"]},
@@ -429,6 +449,8 @@ class Assistant:
             "cancel_timer": self._t_cancel_timer,
             "show_screen": self._t_show_screen,
             "display_sleep": self._t_display_sleep,
+            "night_mode": self._t_night_mode,
+            "close_panel": self._t_close_panel,
             "save_favorite": self._t_save_favorite,
             "clear_history": self._t_clear_history,
             "create_playlist": self._t_create_playlist,
@@ -965,6 +987,27 @@ class Assistant:
         if not sent:
             raise MediaError("No display is connected")
         return {"screen": screen}
+
+    async def _t_night_mode(self, device_id: str, on: bool, language: str = "en") -> dict[str, Any]:
+        settings = await self.store.get()
+        # The display works out "until" on its own clock (the user's time), not the server's.
+        until = settings.appearance.night_end if on else settings.appearance.night_start
+        at = dt.datetime.now(dt.timezone.utc).isoformat()
+        await self.store.update({"appearance": {"night_override": "on" if on else "off", "night_override_at": at}})
+        if on:
+            await self.hub.to_displays(device_id, {"type": "navigate", "screen": "home"})
+        return {
+            "night_mode": on,
+            "until": until,
+            "microphone_sleeps": on and settings.appearance.night_mic_off,
+            "note": _t(language, "Say a short good night; the microphone closes right after.",
+                       "Despídete con un breve buenas noches; el micrófono se cierra enseguida.") if on else "",
+            "end_conversation": on,
+        }
+
+    async def _t_close_panel(self, device_id: str, language: str = "en") -> dict[str, Any]:
+        await self.hub.to_displays(device_id, {"type": "close_panel"})
+        return {"closed": True}
 
     async def _t_display_sleep(self, device_id: str, sleep: bool, language: str = "en") -> dict[str, Any]:
         await self.hub.to_displays(device_id, {"type": "display", "sleep": sleep})

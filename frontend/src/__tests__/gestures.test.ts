@@ -1,0 +1,81 @@
+import { describe, expect, it } from "vitest";
+
+import { GestureInterpreter, type Hand, pose } from "@/display/gestures/hands";
+
+/** A synthetic hand: which fingers are out (index, middle, ring, pinky), the thumb out or tucked, where. */
+function hand(fingers: [boolean, boolean, boolean, boolean], opts: { thumb?: "out" | "in"; dx?: number; dy?: number; gesture?: string } = {}): Hand {
+  const dx = opts.dx ?? 0;
+  const dy = opts.dy ?? 0;
+  const pt = (x: number, y: number) => ({ x: 0.5 + x + dx, y: y + dy });
+  const lm = [pt(0, 0.8)];
+  // thumb 1–4
+  lm.push(pt(-0.05, 0.75), pt(-0.09, 0.7), pt(-0.12, 0.66));
+  lm.push(opts.thumb === "in" ? pt(-0.04, 0.6) : pt(-0.16, 0.62));
+  [-0.04, 0, 0.04, 0.08].forEach((x, i) => {
+    const out = fingers[i];
+    lm.push(pt(x, 0.65), pt(x, out ? 0.58 : 0.6), pt(x, out ? 0.54 : 0.66), pt(x, out ? 0.5 : 0.68));
+  });
+  return { landmarks: lm, gesture: opts.gesture ?? "None", score: 0.9 };
+}
+const OPEN: [boolean, boolean, boolean, boolean] = [true, true, true, true];
+const POINT: [boolean, boolean, boolean, boolean] = [true, false, false, false];
+const TWO: [boolean, boolean, boolean, boolean] = [true, true, false, false];
+
+function run(g: GestureInterpreter, frames: (t: number) => Hand[], from: number, to: number, step = 50) {
+  const events = [];
+  for (let t = from; t <= to; t += step) events.push(...g.frame(frames(t), t));
+  return events.map((e) => e.type);
+}
+
+describe("hand poses", () => {
+  it("reads the fingers", () => {
+    expect(pose(hand(OPEN))).toBe("open");
+    expect(pose(hand(POINT))).toBe("point");
+    expect(pose(hand(TWO))).toBe("two");
+    expect(pose(hand([false, false, false, false]))).toBe("fist");
+    expect(pose(hand([false, false, false, false], { gesture: "Thumb_Up" }))).toBe("thumb_up");
+  });
+});
+
+describe("gestures", () => {
+  it("an open hand held still plays / pauses, once", () => {
+    const g = new GestureInterpreter();
+    expect(run(g, () => [hand(OPEN)], 0, 3000)).toEqual(["toggle"]);
+  });
+
+  it("a swipe skips, and isn't also a pause", () => {
+    const g = new GestureInterpreter();
+    const events = run(g, (t) => [hand(OPEN, { dx: t < 400 ? 0 : -Math.min(0.3, (t - 400) / 1000) })], 0, 900);
+    expect(events).toEqual(["next"]); // the hand moves to the user's right (mirrored)
+  });
+
+  it("pointing moves a cursor; tucking the thumb taps", () => {
+    const g = new GestureInterpreter();
+    run(g, () => [hand(POINT)], 0, 400);
+    expect(g.cursor.visible).toBe(true);
+    const events = run(g, () => [hand(POINT, { thumb: "in" })], 450, 600);
+    expect(events).toEqual(["click"]);
+  });
+
+  it("a thumb tucked from the start never taps", () => {
+    const g = new GestureInterpreter();
+    expect(run(g, () => [hand(POINT, { thumb: "in" })], 0, 1000)).toEqual([]);
+  });
+
+  it("two fingers scroll", () => {
+    const g = new GestureInterpreter();
+    const events = run(g, (t) => [hand(TWO, { dy: -t / 4000 })], 0, 800);
+    expect(events.filter((e) => e === "scroll").length).toBeGreaterThan(3);
+  });
+
+  it("two open hands pause everything", () => {
+    const g = new GestureInterpreter();
+    expect(run(g, () => [hand(OPEN, { dx: -0.2 }), hand(OPEN, { dx: 0.2 })], 0, 1500)).toEqual(["pause_all"]);
+  });
+
+  it("a thumb up keeps raising the volume", () => {
+    const g = new GestureInterpreter();
+    const events = run(g, () => [hand([false, false, false, false], { gesture: "Thumb_Up" })], 0, 2000);
+    expect(events.filter((e) => e === "volume").length).toBe(3);
+  });
+});

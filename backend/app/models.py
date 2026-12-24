@@ -38,6 +38,11 @@ class AppearanceSettings(BaseModel):
     night_mode: Literal["off", "auto", "on"] = "auto"
     night_start: str = "22:30"
     night_end: str = "06:30"
+    night_mic_off: bool = True  # at night the display sleeps: no wake word (a tap still talks)
+    # Asked by voice ("activa el modo noche" / "desactívalo"): on or off until the next scheduled change
+    # (night_end / night_start), which each display works out on its own clock, the user's local time.
+    night_override: Literal["", "on", "off"] = ""
+    night_override_at: str = ""  # when it was asked (UTC ISO instant)
     visualizer: bool = True  # sound waves on the player and mini player
 
 
@@ -133,6 +138,7 @@ SETTINGS_SECTIONS = tuple(Settings.model_fields.keys())
 class DeviceConfig(BaseModel):
     volume: int = Field(default=50, ge=0, le=100)
     mic_enabled: bool = True
+    gestures: bool = False  # hand gestures with the display's camera (cursor, scroll, media)
     input_device: str | None = None
     output_device: str | None = None
     brightness: int | None = Field(default=None, ge=0, le=100)

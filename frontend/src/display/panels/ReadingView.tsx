@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { useDisplay } from "@/lib/store";
+import { useDisplay, voiceActive } from "@/lib/store";
 import type { ReadingPanel } from "@/lib/types";
 
 import { align, fold } from "./align";
@@ -32,7 +32,7 @@ function split(text: string, start: number): Word[] {
  */
 export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: () => void }) {
   const speech = useDisplay((s) => s.speech);
-  const speaking = useDisplay((s) => s.speechCtl !== null || s.talk === "speaking");
+  const speaking = useDisplay(voiceActive);
   const reduced = useReducedMotion() || document.documentElement.classList.contains("lite");
 
   const blocks = useMemo(() => {
@@ -47,17 +47,23 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
   }, [panel]);
   const target = useMemo(() => blocks.all.map((w) => w.key), [blocks]);
 
-  // Only replies from when this panel opened on count; the position never moves back.
+  // Only replies from when this panel opened on count. The position only moves forward while the
+  // voice reads; going back on the timeline (less said than before) starts it again from there.
   const startTurn = useRef(speech.turn);
+  const lastText = useRef("");
   const [read, setRead] = useState(0);
   useEffect(() => {
     startTurn.current = useDisplay.getState().speech.turn;
+    lastText.current = "";
     setRead(0);
   }, [panel.id]);
   useEffect(() => {
     if (speech.turn < startTurn.current) return;
     const n = align(target, speech.text);
-    setRead((r) => Math.max(r, n));
+    const back = speech.text.length < lastText.current.length;
+    lastText.current = speech.text;
+    setRead((r) => (back ? n : Math.max(r, n)));
+    if (back) setRevealed(false);
   }, [speech.text, speech.turn, target]);
 
   // Nothing shows until the voice starts; the words then appear as they are read.

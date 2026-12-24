@@ -9,7 +9,7 @@
  */
 import { tokens } from "@/lib/api";
 import { wsUrl } from "@/lib/socket";
-import { mediaPlaying, panelGivesWayTo, useDisplay } from "@/lib/store";
+import { mediaPlaying, panelGivesWayTo, type SpeechControl, useDisplay } from "@/lib/store";
 
 import { voiceListener } from "./wake/listener";
 import { noiseFloor } from "./wake/pcm";
@@ -32,7 +32,7 @@ type ServerMsg =
   | { type: "heard" | "said"; text: string }
   | { type: "interrupted" | "end_conversation" }
   | { type: "turn_complete"; final?: boolean }
-  | { type: "action"; tool: string; ok?: boolean }
+  | { type: "action"; tool: string; args?: Record<string, unknown>; ok?: boolean }
   | { type: "error"; message: string };
 
 export interface LiveHandle {
@@ -177,36 +177,88 @@ export async function runLive(opts: {
   // text is pinned to how much audio had arrived with it, and shown once that much has been heard.
   let marks: { at: number; text: string }[] = [];
   let shown = "";
+  let freshReply = true; // the next audio starts a new reply (the one that can be replayed)
+  const progressNow = () => (out.replySeconds > 0.2 ? Math.min(1, (out.playedSeconds - out.replyStartSeconds) / out.replySeconds) : null);
   const speak = (text: string, newTurn = false) => {
     const sp = useDisplay.getState().speech;
-    if (!newTurn && text === sp.text && sp.paused === out.isPaused) return;
-    set({ speech: { text, turn: sp.turn + (newTurn ? 1 : 0), progress: null, paused: out.isPaused } });
+    const progress = newTurn ? null : progressNow();
+    const moved = progress != null && Math.abs((sp.progress ?? -1) - progress) > 0.004;
+    if (!newTurn && text === sp.text && sp.paused === out.isPaused && !moved) return;
+    set({ speech: { text, turn: sp.turn + (newTurn ? 1 : 0), progress, paused: out.isPaused } });
   };
-  set({
-    speechCtl: {
-      pause: () => {
-        out.pause();
-        speak(shown);
-      },
-      resume: () => {
-        out.resume();
-        speak(shown);
-      },
-      stop: () => {
-        out.flush();
-        echoUntil = 0;
-        speak(shown);
-      },
+  /** The words heard up to now (also after going back in the reply). */
+  const heardText = () => {
+    if (!out.playing) return marks.length ? marks[marks.length - 1].text : shown;
+    const heardUpTo = out.playedSeconds + 0.12;
+    let text = "";
+    for (const m of marks) if (m.at <= heardUpTo) text = m.text;
+    return text;
+  };
+  const ctl: SpeechControl = {
+    pause: () => {
+      out.pause();
+      speak(shown);
     },
-  });
+    resume: () => {
+      out.resume();
+      speak(shown);
+    },
+    stop: () => {
+      out.flush();
+      echoUntil = 0;
+      speak(shown);
+      if (ended) closeReplay();
+    },
+    // Back to any point of the reply (the reading's timeline); it plays again from there.
+    seek: (fraction: number) => {
+      out.seek(fraction * out.replySeconds);
+      if (ended) startReplay();
+      shown = heardText();
+      speak(shown);
+    },
+  };
+  set({ speechCtl: ctl });
+
+  // After the conversation, a reading on screen can still be heard again (from the start or any
+  // point) until it closes: the reply's audio stays, without the microphone or the connection.
+  let replayTick = 0;
+  let unsubscribe: (() => void) | null = null;
+  const closeReplay = () => {
+    clearInterval(replayTick);
+    replayTick = 0;
+    unsubscribe?.();
+    unsubscribe = null;
+    setLevel("assistant", 0);
+    out.close();
+    if (useDisplay.getState().speechCtl === ctl) set({ speechCtl: null, speech: { ...useDisplay.getState().speech, paused: false, progress: 1 } });
+  };
+  const startReplay = () => {
+    if (replayTick) return;
+    replayTick = window.setInterval(() => {
+      const text = heardText();
+      if (text !== shown) shown = text;
+      speak(shown);
+      setLevel("assistant", out.level());
+    }, 70);
+  };
 
   const end = () => {
     if (ended) return;
     ended = true;
-    set({ speechCtl: null, speech: { ...useDisplay.getState().speech, paused: false } });
     clearInterval(tick);
     stopMic();
-    out.close();
+    const st = useDisplay.getState();
+    if (st.panel?.kind === "reading" && out.replySeconds > 1 && st.speechCtl === ctl) {
+      // Keep the reading's audio for "back to the start" until the panel closes or another reply comes.
+      if (out.playing) startReplay();
+      unsubscribe = useDisplay.subscribe((s) => {
+        if (!s.panel || s.speechCtl !== ctl) closeReplay();
+      });
+      set({ speech: { ...st.speech, progress: progressNow() ?? 1, paused: out.isPaused } });
+    } else {
+      if (st.speechCtl === ctl) set({ speechCtl: null, speech: { ...st.speech, paused: false } });
+      out.close();
+    }
     setLevel("mic", 0);
     setLevel("assistant", 0);
     if (ws.readyState === WebSocket.OPEN) {
@@ -234,14 +286,8 @@ export async function runLive(opts: {
   const tick = window.setInterval(() => {
     const now = performance.now();
     if (marks.length) {
-      const heardUpTo = out.playedSeconds + 0.12;
-      let text = shown;
-      for (const m of marks) if (m.at <= heardUpTo) text = m.text;
-      if (!out.playing) text = marks[marks.length - 1].text;
-      if (text !== shown) {
-        shown = text;
-        speak(text);
-      }
+      shown = heardText();
+      speak(shown);
     }
     setLevel("mic", out.playing ? 0 : micLevel);
     setLevel("assistant", out.level());
@@ -267,6 +313,10 @@ export async function runLive(opts: {
 
   ws.onmessage = (e) => {
     if (e.data instanceof ArrayBuffer) {
+      if (freshReply) {
+        freshReply = false;
+        out.newReply();
+      }
       out.push(e.data);
       set({ talk: "speaking" });
       return;
@@ -274,6 +324,7 @@ export async function runLive(opts: {
     const msg = JSON.parse(e.data) as ServerMsg;
     switch (msg.type) {
       case "heard":
+        freshReply = true;
         replyText = "";
         if (marks.length) {
           marks = []; // a new exchange: its reply starts from the first word
@@ -296,6 +347,8 @@ export async function runLive(opts: {
         panelGivesWayTo(msg.tool);
         answeringSince = performance.now();
         if (msg.ok !== false && PLAY_TOOLS.has(msg.tool)) startedMedia = true;
+        // "Activa el modo noche": say good night and close the microphone.
+        if (msg.tool === "night_mode" && msg.args?.on) startedMedia = true;
         break;
       case "end_conversation":
         closing = true;

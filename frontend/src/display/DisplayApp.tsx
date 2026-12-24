@@ -6,7 +6,7 @@ import { api, authedUrl, tokens } from "@/lib/api";
 import { applyAppearance, isLowPowerDevice, isNight, supportsRefraction } from "@/lib/appearance";
 import { t } from "@/lib/i18n";
 import { RealtimeSocket, wsUrl } from "@/lib/socket";
-import { useDisplay } from "@/lib/store";
+import { useDisplay, voiceActive } from "@/lib/store";
 import { useNow } from "@/lib/time";
 import type { Weather } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -22,6 +22,7 @@ import { Pairing } from "./Pairing";
 import { SearchScreen } from "./Search";
 import { MarketView } from "./panels/MarketView";
 import { ReadingView } from "./panels/ReadingView";
+import { HandControl } from "./gestures/HandControl";
 import { TimersOverlay } from "./TimersOverlay";
 import { voiceListener } from "./wake/listener";
 import { WeatherScreen } from "./WeatherScreen";
@@ -131,6 +132,10 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
           case "panel":
             set({ panel: msg.panel, sleeping: false });
             break;
+          case "close_panel":
+            // "Cierra la gráfica": whatever covers the screen goes away (playback continues).
+            set({ panel: null, timerFull: false, videoFull: false, returnTo: null });
+            break;
           case "display":
             set({ sleeping: !!msg.sleep });
             break;
@@ -203,7 +208,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
   // ---------------------------------------------------------------- after a conversation
   // A panel (reading, Market View) and a screen opened by voice (weather) stay while the
   // conversation goes on, then close by themselves a little after it ends.
-  const busy = s.talk !== "off" || ["listening", "processing", "speaking"].includes(s.assistant.state) || s.speechCtl !== null;
+  const busy = s.talk !== "off" || ["listening", "processing", "speaking"].includes(s.assistant.state) || voiceActive(s);
   const panelId = s.panel?.id;
   const panelKind = s.panel?.kind;
   useEffect(() => {
@@ -355,6 +360,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
       </AnimatePresence>
 
       <TimersOverlay lang={lang} corner={view !== "ambient" && !s.panel} />
+      <HandControl />
       <WakeWord lang={lang} send={send} />
       <AssistantOverlay lang={lang} />
       <Toast />

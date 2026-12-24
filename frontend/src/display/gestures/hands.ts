@@ -1,0 +1,283 @@
+/**
+ * Hand gestures from the camera, turned into display actions.
+ *
+ * The tracker hands over, per video frame, each hand's 21 landmarks (MediaPipe: 0 wrist, 1–4 thumb,
+ * 5–8 index, 9–12 middle, 13–16 ring, 17–20 pinky; x/y 0–1 of the camera image) and the gesture the
+ * model recognised. This file has no DOM or camera in it: `GestureInterpreter` is a state machine
+ * fed with frames, so it can be tested.
+ *
+ *   ☝  one finger up        a cursor follows the fingertip; tuck the thumb in (or hold still on a
+ *                           button) to tap
+ *   ✌  two fingers up       move the hand up or down to scroll, smoothly
+ *   ✋ open hand, still      play / pause (the reading's voice too)
+ *   ✋ open hand, swipe      next (to your right) or previous (to your left)
+ *   🙌 both hands open      pause everything
+ *   👍 / 👎 thumb            volume up / down (keeps going while held)
+ *   ✊ fist, held           close what covers the screen (back)
+ */
+
+export interface Landmark {
+  x: number;
+  y: number;
+  z?: number;
+}
+
+export interface Hand {
+  landmarks: Landmark[];
+  /** The model's gesture: "Open_Palm", "Pointing_Up", "Victory", "Thumb_Up", "Thumb_Down", "Closed_Fist", "ILoveYou", "None". */
+  gesture: string;
+  score: number;
+}
+
+export type Pose = "point" | "two" | "open" | "fist" | "thumb_up" | "thumb_down" | "other";
+
+export type GestureEvent =
+  | { type: "click"; x: number; y: number }
+  | { type: "scroll"; dy: number }
+  | { type: "toggle" }
+  | { type: "next" }
+  | { type: "previous" }
+  | { type: "pause_all" }
+  | { type: "volume"; step: 1 | -1 }
+  | { type: "back" };
+
+export interface CursorState {
+  /** 0–1 of the screen (already mirrored: move your hand right, the cursor goes right). */
+  x: number;
+  y: number;
+  visible: boolean;
+  /** The thumb is tucked in: a tap is happening. */
+  pressing: boolean;
+  /** Scrolling with two fingers. */
+  scrolling: boolean;
+}
+
+const dist = (a: Landmark, b: Landmark) => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** A finger is out when its tip is clearly farther from the wrist than its middle joint. */
+function extended(lm: Landmark[], tip: number, pip: number) {
+  return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.12;
+}
+
+export function pose(hand: Hand): Pose {
+  const g = hand.score >= 0.6 ? hand.gesture : "None";
+  if (g === "Thumb_Up") return "thumb_up";
+  if (g === "Thumb_Down") return "thumb_down";
+  const lm = hand.landmarks;
+  if (lm.length < 21) return "other";
+  const index = extended(lm, 8, 6);
+  const middle = extended(lm, 12, 10);
+  const ring = extended(lm, 16, 14);
+  const pinky = extended(lm, 20, 18);
+  if (index && middle && ring && pinky) return "open";
+  if (index && middle && !ring && !pinky) return "two";
+  if (index && !middle && !ring && !pinky) return "point";
+  if (!index && !middle && !ring && !pinky) return g === "Closed_Fist" || g === "None" ? "fist" : "other";
+  if (g === "Open_Palm") return "open";
+  if (g === "Victory") return "two";
+  if (g === "Pointing_Up") return "point";
+  return "other";
+}
+
+/** Hand size (wrist to middle knuckle): distances are measured in it, so near and far hands agree. */
+function size(lm: Landmark[]) {
+  return Math.max(0.02, dist(lm[0], lm[9]));
+}
+
+/** Camera to screen: mirrored, and the middle of the image fills the screen (no reaching to its edges). */
+export function toScreen(p: Landmark): { x: number; y: number } {
+  const clamp = (v: number) => Math.max(0, Math.min(1, v));
+  return { x: clamp((1 - p.x - 0.18) / 0.64), y: clamp((p.y - 0.12) / 0.6) };
+}
+
+/** The 1€ filter: steady when the hand is still, quick when it moves. */
+export class OneEuro {
+  private x: number | null = null;
+  private dx = 0;
+  private t = 0;
+  constructor(private minCutoff = 1.2, private beta = 6, private dCutoff = 1) {}
+  private static alpha(cutoff: number, dt: number) {
+    const tau = 1 / (2 * Math.PI * cutoff);
+    return 1 / (1 + tau / dt);
+  }
+  filter(v: number, tMs: number): number {
+    if (this.x == null) {
+      this.x = v;
+      this.t = tMs;
+      return v;
+    }
+    const dt = Math.max(1e-3, (tMs - this.t) / 1000);
+    this.t = tMs;
+    const d = (v - this.x) / dt;
+    this.dx += OneEuro.alpha(this.dCutoff, dt) * (d - this.dx);
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
+    this.x += OneEuro.alpha(cutoff, dt) * (v - this.x);
+    return this.x;
+  }
+  reset() {
+    this.x = null;
+    this.dx = 0;
+  }
+}
+
+const HOLD_TOGGLE_MS = 650;
+const HOLD_BOTH_MS = 450;
+const HOLD_FIST_MS = 900;
+const HOLD_THUMB_MS = 450;
+const THUMB_REPEAT_MS = 650;
+const SWIPE_WINDOW_MS = 320;
+const SWIPE_MIN = 0.2; // of the camera's width
+const STILL_MAX = 0.045; // how much an open hand may drift and still count as held still
+const COOLDOWN_MS = 1200;
+const POSE_SETTLE_MS = 120; // a pose must last this long before it counts (no flicker between poses)
+const PRESS_IN = 0.42; // thumb tip to index knuckle, in hand sizes: tucked in…
+const PRESS_OUT = 0.6; // …and out again
+
+export class GestureInterpreter {
+  cursor: CursorState = { x: 0.5, y: 0.5, visible: false, pressing: false, scrolling: false };
+
+  private fx = new OneEuro();
+  private fy = new OneEuro();
+  private history: { t: number; x: number; y: number }[] = []; // cursor, for a steady tap position
+  private palm: { t: number; x: number; y: number }[] = []; // open hand centre (camera, mirrored)
+  private poseNow: Pose | "none" = "none";
+  private poseSince = 0;
+  private candidate: Pose | "none" = "none";
+  private candidateSince = 0;
+  private fired = new Set<string>(); // holds already acted on, until the pose changes
+  private lastAction = -Infinity;
+  private lastSwipe = -Infinity;
+  private thumbRepeat = 0;
+  private thumbOut = false; // the thumb has been out since pointing began (a tap needs it out first)
+  private scrollY: number | null = null;
+  private lastSeen = -Infinity;
+
+  /** One video frame; returns what happened (the cursor is in `this.cursor`). */
+  frame(hands: Hand[], t: number): GestureEvent[] {
+    const out: GestureEvent[] = [];
+    if (hands.length) this.lastSeen = t;
+
+    // Two open hands: pause everything.
+    if (hands.length >= 2 && hands.every((h) => pose(h) === "open")) {
+      this.settle("both", t);
+      if (this.held("both", t, HOLD_BOTH_MS)) out.push({ type: "pause_all" });
+      this.hideCursor();
+      return out;
+    }
+
+    const hand = this.main(hands);
+    const p = hand ? pose(hand) : "none";
+    this.settle(p, t);
+    const now = this.poseNow;
+
+    // ☝ cursor
+    if (now === "point" && hand) {
+      const tip = toScreen(hand.landmarks[8]);
+      const x = this.fx.filter(tip.x, t);
+      const y = this.fy.filter(tip.y, t);
+      this.history.push({ t, x, y });
+      while (this.history.length && t - this.history[0].t > 400) this.history.shift();
+      const ratio = dist(hand.landmarks[4], hand.landmarks[5]) / size(hand.landmarks);
+      if (ratio > PRESS_OUT) this.thumbOut = true;
+      const wasPressing = this.cursor.pressing;
+      const pressing = this.thumbOut && (wasPressing ? ratio < PRESS_OUT : ratio < PRESS_IN);
+      if (pressing && !wasPressing) {
+        // Tucking the thumb pulls the fingertip a little: tap where the cursor was just before.
+        const before = this.history.find((h) => t - h.t <= 180) ?? { x, y };
+        out.push({ type: "click", x: before.x, y: before.y });
+      }
+      this.cursor = { x, y, visible: true, pressing, scrolling: false };
+    } else if (now === "two" && hand) {
+      // ✌ scroll: the hand's vertical movement, in screen heights.
+      const mid = toScreen({ x: (hand.landmarks[8].x + hand.landmarks[12].x) / 2, y: (hand.landmarks[8].y + hand.landmarks[12].y) / 2 });
+      const y = this.fy.filter(mid.y, t);
+      const x = this.fx.filter(mid.x, t);
+      if (this.scrollY != null) {
+        const dy = y - this.scrollY;
+        if (Math.abs(dy) > 0.002) out.push({ type: "scroll", dy });
+      }
+      this.scrollY = y;
+      this.cursor = { x, y, visible: true, pressing: false, scrolling: true };
+    } else if (now !== "none" || t - this.lastSeen > 250) {
+      this.hideCursor();
+    }
+    if (now !== "two") this.scrollY = null;
+    if (now !== "point") this.thumbOut = false;
+
+    // ✋ open hand: swipe, or held still to play / pause
+    if (now === "open" && hand) {
+      const c = hand.landmarks[9];
+      this.palm.push({ t, x: 1 - c.x, y: c.y });
+      while (this.palm.length && t - this.palm[0].t > 800) this.palm.shift();
+      const recent = this.palm.filter((s) => t - s.t <= SWIPE_WINDOW_MS);
+      if (recent.length >= 3 && t - this.lastSwipe > COOLDOWN_MS) {
+        const dx = recent[recent.length - 1].x - recent[0].x;
+        const dy = recent[recent.length - 1].y - recent[0].y;
+        if (Math.abs(dx) > SWIPE_MIN && Math.abs(dy) < Math.abs(dx) * 0.7) {
+          out.push({ type: dx > 0 ? "next" : "previous" });
+          this.lastSwipe = t;
+          this.lastAction = t;
+          this.fired.add("open");
+          this.palm = [];
+        }
+      }
+      const span = this.palm.filter((s) => t - s.t <= HOLD_TOGGLE_MS);
+      const still =
+        span.length >= 3 &&
+        Math.max(...span.map((s) => s.x)) - Math.min(...span.map((s) => s.x)) < STILL_MAX &&
+        Math.max(...span.map((s) => s.y)) - Math.min(...span.map((s) => s.y)) < STILL_MAX;
+      if (still && t - this.lastSwipe > COOLDOWN_MS && this.held("open", t, HOLD_TOGGLE_MS)) out.push({ type: "toggle" });
+    } else {
+      this.palm = [];
+    }
+
+    // 👍 👎 volume, repeating while held
+    if ((now === "thumb_up" || now === "thumb_down") && t - this.poseSince >= HOLD_THUMB_MS && t - this.thumbRepeat >= THUMB_REPEAT_MS) {
+      this.thumbRepeat = t;
+      out.push({ type: "volume", step: now === "thumb_up" ? 1 : -1 });
+    }
+
+    // ✊ held: back
+    if (now === "fist" && this.held("fist", t, HOLD_FIST_MS)) out.push({ type: "back" });
+
+    return out;
+  }
+
+  /** With two hands up, the one that is doing something (pointing first), else the bigger (nearer) one. */
+  private main(hands: Hand[]): Hand | null {
+    if (!hands.length) return null;
+    const rank = (h: Hand) => ({ point: 3, two: 2 } as Record<string, number>)[pose(h)] ?? 0;
+    return [...hands].sort((a, b) => rank(b) - rank(a) || size(b.landmarks) - size(a.landmarks))[0];
+  }
+
+  /** A pose counts once it has lasted POSE_SETTLE_MS (the model flickers between poses for a frame). */
+  private settle(p: Pose | "none" | "both", t: number) {
+    const q = p as Pose | "none";
+    if (q !== this.candidate) {
+      this.candidate = q;
+      this.candidateSince = t;
+    }
+    if (q !== this.poseNow && t - this.candidateSince >= POSE_SETTLE_MS) {
+      this.poseNow = q;
+      this.poseSince = t;
+      this.fired.clear();
+      if (q !== "point" && q !== "two") {
+        this.fx.reset();
+        this.fy.reset();
+      }
+    }
+  }
+
+  /** True once, when the current pose has been held `ms` (and not too soon after another action). */
+  private held(name: string, t: number, ms: number) {
+    if ((this.poseNow as string) !== name || this.fired.has(name)) return false;
+    if (t - this.poseSince < ms || t - this.lastAction < COOLDOWN_MS) return false;
+    this.fired.add(name);
+    this.lastAction = t;
+    return true;
+  }
+
+  private hideCursor() {
+    if (this.cursor.visible) this.cursor = { ...this.cursor, visible: false, pressing: false, scrolling: false };
+  }
+}

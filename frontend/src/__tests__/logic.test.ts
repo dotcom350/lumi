@@ -60,3 +60,35 @@ describe("nowPlaying", () => {
     expect(nowPlaying({ active: null, agent_online: false, capabilities: {}, browser: null, mpv: null, spotify: { status: "disconnected", connected: false } })).toBeNull();
   });
 });
+
+describe("night mode asked by voice", () => {
+  const base = { night_mode: "auto", night_start: "22:30", night_end: "06:30", night_override: "", night_override_at: "" } as unknown as Settings["appearance"];
+  it("on during the day lasts until the night end, local time", () => {
+    const s = { ...base, night_override: "on", night_override_at: new Date(2026, 0, 1, 15, 0).toISOString() } as Settings["appearance"];
+    expect(isNight(s, new Date(2026, 0, 1, 16, 0))).toBe(true);
+    expect(isNight(s, new Date(2026, 0, 2, 6, 0))).toBe(true);
+    expect(isNight(s, new Date(2026, 0, 2, 7, 0))).toBe(false);
+  });
+  it("off at night lasts until the next night start", () => {
+    const s = { ...base, night_override: "off", night_override_at: new Date(2026, 0, 1, 23, 0).toISOString() } as Settings["appearance"];
+    expect(isNight(s, new Date(2026, 0, 1, 23, 30))).toBe(false);
+    expect(isNight(s, new Date(2026, 0, 2, 12, 0))).toBe(false);
+    expect(isNight(s, new Date(2026, 0, 2, 22, 45))).toBe(true);
+  });
+});
+
+describe("night mode asked by voice", () => {
+  const base = { night_mode: "auto", night_start: "22:30", night_end: "06:30", night_override: "", night_override_at: "" } as unknown as Settings["appearance"];
+  it("on during the day lasts until the night end, local time", () => {
+    const s = { ...base, night_override: "on", night_override_at: new Date(2026, 0, 1, 15, 0).toISOString() } as Settings["appearance"];
+    expect(isNight(s, new Date(2026, 0, 1, 16, 0))).toBe(true);
+    expect(isNight(s, new Date(2026, 0, 2, 6, 0))).toBe(true);
+    expect(isNight(s, new Date(2026, 0, 2, 7, 0))).toBe(false);
+  });
+  it("off at night lasts until the next night start", () => {
+    const s = { ...base, night_override: "off", night_override_at: new Date(2026, 0, 1, 23, 0).toISOString() } as Settings["appearance"];
+    expect(isNight(s, new Date(2026, 0, 1, 23, 30))).toBe(false);
+    expect(isNight(s, new Date(2026, 0, 2, 12, 0))).toBe(false);
+    expect(isNight(s, new Date(2026, 0, 2, 22, 45))).toBe(true);
+  });
+});

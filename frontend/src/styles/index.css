@@ -279,3 +279,11 @@
   transition: opacity 0.4s ease, color 0.4s ease;
   will-change: auto;
 }
+
+/* Hand gestures: what the cursor is over lights up (the camera cursor has no hover of its own). */
+[data-hand-hover] {
+  outline: 2px solid rgb(165 243 252 / 0.85);
+  outline-offset: 3px;
+  box-shadow: 0 0 22px rgb(165 243 252 / 0.45);
+  transition: outline-color 0.15s, box-shadow 0.15s;
+}

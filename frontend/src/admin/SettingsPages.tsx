@@ -207,7 +207,13 @@ export function AppearancePage() {
 
       <Group title="Night mode" footer="OLED-friendly: black background, dimmed clock that slowly drifts to prevent burn-in. Playback is never interrupted.">
         <SelectRow label="Night mode" value={a.night_mode} options={[{ value: "auto", label: "Scheduled" }, { value: "on", label: "Always" }, { value: "off", label: "Off" }]} onChange={(v) => update("appearance", { night_mode: v })} />
-        {a.night_mode === "auto" && (
+        <ToggleRow
+          label="Microphone sleeps at night"
+          hint="No wake word during night mode; tapping the screen still lets you talk. Saying “activa el modo noche” turns it on until the end time; “desactiva el modo noche” turns it off until the start time."
+          checked={a.night_mic_off !== false}
+          onChange={(v) => update("appearance", { night_mic_off: v })}
+        />
+        {(
           <Row label="Schedule">
             <div className="flex items-center gap-2">
               <Input type="time" value={a.night_start} onChange={(e) => update("appearance", { night_start: e.target.value })} aria-label="Night start" />

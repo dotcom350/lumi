@@ -26,9 +26,26 @@ const ICONS: Record<string, { mark: string; bg: string }> = {
   ADA: { mark: "₳", bg: "#0033ad" },
   BNB: { mark: "◆", bg: "#f3ba2f" },
 };
-const FLAGS: Record<string, string> = {
-  USD: "🇺🇸", EUR: "🇪🇺", CAD: "🇨🇦", MXN: "🇲🇽", GBP: "🇬🇧", CHF: "🇨🇭", JPY: "🇯🇵", CNY: "🇨🇳", AUD: "🇦🇺",
-  DKK: "🇩🇰", NOK: "🇳🇴", SEK: "🇸🇪", PAB: "🇵🇦", BRL: "🇧🇷", CUP: "🇨🇺", MLC: "💳", ZELLE: "Ƶ", CLA: "💳",
+// Currencies get their sign on a colour (flag emoji show as "US" letters on Windows).
+const CURRENCIES: Record<string, { mark: string; bg: string }> = {
+  USD: { mark: "$", bg: "linear-gradient(135deg,#1e3a8a,#2563eb)" },
+  EUR: { mark: "€", bg: "linear-gradient(135deg,#1e3a8a,#4f46e5)" },
+  GBP: { mark: "£", bg: "linear-gradient(135deg,#7f1d1d,#1e3a8a)" },
+  CAD: { mark: "C$", bg: "linear-gradient(135deg,#b91c1c,#ef4444)" },
+  MXN: { mark: "$", bg: "linear-gradient(135deg,#166534,#b91c1c)" },
+  CHF: { mark: "Fr", bg: "#dc2626" },
+  JPY: { mark: "¥", bg: "linear-gradient(135deg,#be123c,#f43f5e)" },
+  CNY: { mark: "¥", bg: "linear-gradient(135deg,#b91c1c,#f59e0b)" },
+  AUD: { mark: "A$", bg: "linear-gradient(135deg,#1e3a8a,#0ea5e9)" },
+  BRL: { mark: "R$", bg: "linear-gradient(135deg,#15803d,#facc15)" },
+  DKK: { mark: "kr", bg: "#c2410c" },
+  NOK: { mark: "kr", bg: "#b91c1c" },
+  SEK: { mark: "kr", bg: "linear-gradient(135deg,#1d4ed8,#facc15)" },
+  PAB: { mark: "B/", bg: "linear-gradient(135deg,#1d4ed8,#dc2626)" },
+  CUP: { mark: "₱", bg: "linear-gradient(135deg,#1d4ed8,#dc2626)" },
+  MLC: { mark: "M", bg: "linear-gradient(135deg,#0f766e,#14b8a6)" },
+  CLA: { mark: "C", bg: "linear-gradient(135deg,#0f766e,#22c55e)" },
+  ZELLE: { mark: "Z", bg: "#6d28d9" },
 };
 
 function decimals(v: number) {
@@ -122,6 +139,7 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
     const values = [...a, ...b].map(([, v]) => v);
     let lo = Math.min(...values);
     let hi = Math.max(...values);
+    const flat = hi === lo && !b.length; // the rate didn't move at all in this range
     if (hi === lo) {
       hi += Math.abs(hi) * 0.01 || 1;
       lo -= Math.abs(lo) * 0.01 || 1;
@@ -134,7 +152,7 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
     const path = (pts: Point[]) => pts.map(([t, v], i) => `${i ? "L" : "M"}${x(t).toFixed(2)},${y(v).toFixed(2)}`).join(" ");
     const line = path(a);
     return {
-      t0, t1, lo, hi, x, y, pct, line,
+      t0, t1, lo, hi, x, y, pct, line, flat,
       area: `${line} L100,100 L0,100 Z`,
       other: b.length ? path(b) : null,
       last: a[a.length - 1],
@@ -221,7 +239,12 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
                 {icon.mark}
               </span>
             ) : (
-              <span className="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-2xl">{FLAGS[panel.code] ?? panel.code.slice(0, 1)}</span>
+              <span
+                className="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-lg font-bold tracking-tight"
+                style={CURRENCIES[panel.code] ? { background: CURRENCIES[panel.code].bg } : undefined}
+              >
+                {CURRENCIES[panel.code]?.mark ?? panel.code.slice(0, 1)}
+              </span>
             )}
             <span className="text-[clamp(1.2rem,3vmin,1.8rem)]">
               <b className="font-semibold">{panel.name}</b>
@@ -308,13 +331,34 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
                 <span className="tabular absolute left-full top-0 ml-3 -translate-y-1/2 whitespace-nowrap text-[clamp(0.7rem,1.7vmin,0.95rem)] text-white/65">{yLabel(v)}</span>
               </div>
             ))}
+            {!reduced && (
+              <motion.svg
+                key={`glow-${panel.key}-${panel.range}`}
+                className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+                style={{ filter: "blur(6px)" }}
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 0.55 }}
+                transition={{ duration: 0.8, delay: 1.4 }}
+              >
+                <defs>
+                  <linearGradient id="mv-glow" gradientUnits="userSpaceOnUse" x1="0" x2="100" y1="0" y2="0">
+                    <stop offset="0%" stopColor={MAIN[0]} />
+                    <stop offset="100%" stopColor={MAIN[1]} />
+                  </linearGradient>
+                </defs>
+                <path d={chart.line} fill="none" stroke="url(#mv-glow)" strokeWidth={8} vectorEffect="non-scaling-stroke" />
+              </motion.svg>
+            )}
             <svg className="absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
               <defs>
-                <linearGradient id="mv-line" x1="0" x2="1" y1="0" y2="0">
+                <linearGradient id="mv-line" gradientUnits="userSpaceOnUse" x1="0" x2="100" y1="0" y2="0">
                   <stop offset="0%" stopColor={MAIN[0]} />
                   <stop offset="100%" stopColor={MAIN[1]} />
                 </linearGradient>
-                <linearGradient id="mv-other" x1="0" x2="1" y1="0" y2="0">
+                <linearGradient id="mv-other" gradientUnits="userSpaceOnUse" x1="0" x2="100" y1="0" y2="0">
                   <stop offset="0%" stopColor={OTHER[0]} />
                   <stop offset="100%" stopColor={OTHER[1]} />
                 </linearGradient>
@@ -337,18 +381,6 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
                 </linearGradient>
               </defs>
               <motion.path key={`area-${panel.key}-${panel.range}`} d={chart.area} fill="url(#mv-area)" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.9, delay: 0.5 }} />
-              {!reduced && (
-                <motion.path
-                  key={`glow-${panel.key}-${panel.range}`}
-                  d={chart.line}
-                  fill="none"
-                  stroke="url(#mv-line)"
-                  strokeWidth={8}
-                  vectorEffect="non-scaling-stroke"
-                  style={{ filter: "blur(6px)", opacity: 0.55 }}
-                  clipPath="url(#mv-reveal)"
-                />
-              )}
               <motion.path
                 key={`line-${panel.key}-${panel.range}`}
                 d={chart.line}
@@ -375,6 +407,18 @@ export function MarketView({ panel, onClose, onChange }: { panel: MarketPanel; o
                 />
               )}
             </svg>
+
+            {chart.flat && (
+              <motion.div
+                className="absolute left-1/2 -translate-x-1/2 -translate-y-[160%] rounded-full border border-white/20 bg-black/30 px-4 py-1.5 text-[clamp(0.8rem,1.9vmin,1.05rem)] text-white/80 backdrop-blur-md"
+                style={{ top: `${chart.y(chart.last[1])}%` }}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 1.6 }}
+              >
+                {es ? "Sin cambios en este periodo" : "No change in this period"} · {money(chart.last[1], panel)}
+              </motion.div>
+            )}
 
             {/* latest price */}
             <motion.div

@@ -13,6 +13,9 @@ interface Entry {
 }
 
 export class PcmPlayer {
+  /** The current reply's audio, kept so it can be played again from any point. */
+  private history: { buf: AudioBuffer; start: number }[] = [];
+  private replyStart = 0;
   private next = 0;
   private entries = new Set<Entry>();
   private held: { buf: AudioBuffer; offset: number }[] = [];
@@ -51,6 +54,36 @@ export class PcmPlayer {
     return Math.max(0, this.total - this.remaining());
   }
 
+  /** Where the current reply began (in pushed seconds), and how long it is so far. */
+  get replyStartSeconds(): number {
+    return this.replyStart;
+  }
+
+  get replySeconds(): number {
+    return this.total - this.replyStart;
+  }
+
+  /** A new reply starts: earlier audio can't be replayed any more. */
+  newReply(): void {
+    this.history = [];
+    this.replyStart = this.total;
+  }
+
+  /** Play the current reply from `t` seconds into it (back to the start with 0). Keeps pause. */
+  seek(t: number): void {
+    if (!this.history.length) return;
+    const at = this.replyStart + Math.max(0, Math.min(this.replySeconds - 0.05, t));
+    for (const e of this.entries) this.stopEntry(e);
+    this.entries.clear();
+    this.held = [];
+    this.next = 0;
+    const parts = this.history
+      .filter((h) => h.start + h.buf.duration > at)
+      .map((h) => ({ buf: h.buf, offset: Math.max(0, at - h.start) }));
+    if (this.paused) this.held = parts;
+    else parts.forEach((p) => this.schedule(p.buf, p.offset));
+  }
+
   push(bytes: ArrayBuffer): void {
     const n = Math.floor(bytes.byteLength / 2);
     if (!n) return;
@@ -58,6 +91,7 @@ export class PcmPlayer {
     const buf = this.ctx.createBuffer(1, n, this.rate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < n; i++) ch[i] = pcm[i] / 32768;
+    this.history.push({ buf, start: this.total });
     this.total += buf.duration;
     if (this.paused) {
       this.held.push({ buf, offset: 0 });
@@ -94,6 +128,7 @@ export class PcmPlayer {
   /** Stop everything queued (barge-in). */
   flush(): void {
     this.total -= this.remaining();
+    this.history = this.history.filter((h) => h.start < this.total);
     for (const e of this.entries) this.stopEntry(e);
     this.entries.clear();
     this.held = [];

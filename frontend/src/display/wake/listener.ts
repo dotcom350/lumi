@@ -281,7 +281,7 @@ export class VoiceListener {
     url: string,
     onLevel?: (v: number) => void,
     onProgress?: (fraction: number, paused: boolean) => void,
-    onControl?: (ctl: { pause: () => void; resume: () => void; stop: () => void } | null) => void,
+    onControl?: (ctl: { pause: () => void; resume: () => void; stop: () => void; seek: (fraction: number) => void } | null) => void,
   ): Promise<boolean> {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running") return false;
@@ -352,6 +352,16 @@ export class VoiceListener {
         paused = false;
         halt();
         finish();
+      },
+      seek: (fraction: number) => {
+        const at = Math.max(0, Math.min(buffer.duration - 0.05, fraction * buffer.duration));
+        if (paused) {
+          offset = at;
+          onProgress?.(at / buffer.duration, true);
+          return;
+        }
+        halt();
+        play(at);
       },
     });
     try {

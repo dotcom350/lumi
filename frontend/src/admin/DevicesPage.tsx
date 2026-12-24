@@ -176,6 +176,16 @@ function DeviceCard({ device, onChange, onSecret }: { device: Device; onChange: 
         </div>
         <Switch checked={device.config.mic_enabled} onCheckedChange={(v) => setConfig({ mic_enabled: v })} aria-label="Microphone enabled" />
       </div>
+      <div className="flex items-center justify-between gap-4 px-4 py-3">
+        <div>
+          <p className="text-[15px]">Hand gestures</p>
+          <p className="text-xs text-muted-foreground">
+            Uses the display's front camera, on the device only (no video leaves it). ☝ one finger: cursor, tuck the thumb or hold still on a button to tap ·
+            ✌ two fingers: scroll · ✋ open hand still: play/pause, swipe: next/previous · 🙌 both hands: pause all · 👍/👎 volume · ✊ hold: back.
+          </p>
+        </div>
+        <Switch checked={!!device.config.gestures} onCheckedChange={(v) => setConfig({ gestures: v })} aria-label="Hand gestures" />
+      </div>
 
       {device.agent_online && (
         <>

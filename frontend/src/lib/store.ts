@@ -29,6 +29,13 @@ export interface SpeechControl {
   pause: () => void;
   resume: () => void;
   stop: () => void;
+  /** Jump to this point of the reply (0 = from the start), when it can. */
+  seek?: (fraction: number) => void;
+}
+
+/** The voice is reading (or holding, paused) a reply that has controls. */
+export function voiceActive(s: { talk: string; speechCtl: SpeechControl | null; speech: Speech }) {
+  return s.talk === "speaking" || (s.speechCtl !== null && (s.speech.paused || s.speech.progress == null || s.speech.progress < 0.999));
 }
 
 interface DisplayState {
