@@ -69,12 +69,14 @@ class NightBody(BaseModel):
     start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     end: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     mic_off: bool | None = None
+    lights_off: bool | None = None
 
 
 class GesturesBody(BaseModel):
     enabled: bool | None = None
     cursor: Literal["hand", "pointer", "both"] | None = None
     anchor: Literal["index", "palm"] | None = None
+    hold_ms: int | None = Field(default=None, ge=800, le=5000)
 
 
 @router.post("/devices/{device_id}/gestures")
@@ -86,7 +88,8 @@ async def gestures(device_id: str, body: GesturesBody, p: Principal = Depends(re
     if not dev:
         raise HTTPException(404, "Device not found")
     config = dev.config.model_copy(update={k: v for k, v in {
-        "gestures": body.enabled, "gesture_cursor": body.cursor, "gesture_anchor": body.anchor}.items() if v is not None})
+        "gestures": body.enabled, "gesture_cursor": body.cursor, "gesture_anchor": body.anchor,
+        "gesture_hold_ms": body.hold_ms}.items() if v is not None})
     await hub.update_device(device_id, None, None, config)
     return config.model_dump()
 
@@ -103,6 +106,8 @@ async def night(body: NightBody, _: Principal = Depends(require_device_or_admin)
         patch["night_end"] = body.end
     if body.mic_off is not None:
         patch["night_mic_off"] = body.mic_off
+    if body.lights_off is not None:
+        patch["night_lights_off"] = body.lights_off
     if body.mode:
         patch["night_mode"] = body.mode
     if body.clear:
@@ -111,6 +116,8 @@ async def night(body: NightBody, _: Principal = Depends(require_device_or_admin)
         # When it ends is worked out by each display on its own clock (the user's local time).
         patch.update(night_override="on" if body.on else "off", night_override_at=dt.datetime.now(dt.timezone.utc).isoformat())
     settings = await ctx().store.update({"appearance": patch}) if patch else await ctx().store.get()
+    if body.on and not body.clear:
+        await ctx().assistant.night_lights()
     return settings.appearance.model_dump()
 
 
@@ -123,6 +130,9 @@ class LightsBody(BaseModel):
     effect: str | None = Field(default=None, max_length=60)
     scene: str | None = Field(default=None, max_length=60)
     transition: float | None = Field(default=None, ge=0, le=3600)
+    speed: int | None = Field(default=None, ge=1, le=100)
+    music: Literal["classic", "soft", "dynamic", "disco"] | None = None
+    timer_minutes: int | None = Field(default=None, ge=0, le=1440)  # turn off in so many minutes; 0 cancels
 
 
 @router.get("/lights")
@@ -134,7 +144,12 @@ async def lights_get(lang: str = "en", _: Principal = Depends(require_device_or_
     if not await lights.configured():
         return {"configured": False}
     try:
-        return {"configured": True, "state": await lights.state(lang), **(await lights.options(lang))}
+        out = {"configured": True, "state": await lights.state(lang), **(await lights.options(lang))}
+        try:
+            out["timer"] = await lights.request("GET", "/api/timer", lang=lang)
+        except LightsError:
+            out["timer"] = None
+        return out
     except LightsError as exc:
         return {"configured": True, "error": str(exc)}
 
@@ -145,10 +160,16 @@ async def lights_put(body: LightsBody, lang: str = "en", _: Principal = Depends(
 
     a = ctx().assistant
     try:
+        if body.timer_minutes is not None:
+            if body.timer_minutes:
+                await a.lights.timer(body.timer_minutes, None, lang)
+            else:
+                await a.lights.cancel_timer(lang)
+            return {"state": await a.lights.state(lang), "timer": await a.lights.request("GET", "/api/timer", lang=lang)}
         if body.toggle:
             state = await a.lights.toggle(lang)
         else:
-            state = await a.lights.change(body.model_dump(exclude={"toggle"}, exclude_none=True), lang)
+            state = await a.lights.change(body.model_dump(exclude={"toggle", "timer_minutes"}, exclude_none=True), lang)
     except LightsError as exc:
         raise HTTPException(502, str(exc)) from exc
     if isinstance(state, dict):

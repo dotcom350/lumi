@@ -134,6 +134,9 @@ export function HandControl() {
   const anchor = useDisplay((s) => s.device?.config.gesture_anchor ?? "index");
   const anchorRef = useRef(anchor);
   anchorRef.current = anchor;
+  const holdMs = useDisplay((s) => s.device?.config.gesture_hold_ms ?? 2000);
+  const holdRef = useRef(holdMs);
+  holdRef.current = holdMs;
   const holo = useMemo(emitter, []);
   const lang = useDisplay((s) => s.settings?.general.language);
   const es = lang === "es";
@@ -144,6 +147,8 @@ export function HandControl() {
   const [cursor, setCursor] = useState<CursorState>({ x: 0.5, y: 0.5, visible: false, pressing: false, scrolling: false });
   const [handsIn, setHandsIn] = useState(0);
   const [hold, setHold] = useState<HoldState | null>(null);
+  // Night mode resting: the screen stays black with the clock (gestures still work, unseen).
+  const resting = useDisplay((s) => s.nightRest);
   const [toast, setToast] = useState<Toast | null>(null);
   const [taps, setTaps] = useState(0);
 
@@ -269,6 +274,7 @@ export function HandControl() {
 
     const tracker = new HandTracker((hands, t) => {
       brain.anchor = anchorRef.current;
+      brain.holdMs = holdRef.current;
       brain.canDrag = (fx, fy) => draggableAt(fx * innerWidth, fy * innerHeight);
       const events = brain.frame(hands, t);
       const c = brain.cursor;
@@ -396,7 +402,7 @@ export function HandControl() {
   return (
     <>
       {/* Your hands, as a hologram that moves with them (the index fingertip is the pointer). */}
-      {style !== "pointer" && (
+      {style !== "pointer" && !resting && (
         <Suspense fallback={null}>
           <HandHologram source={holo} dim={false} />
         </Suspense>
@@ -421,7 +427,7 @@ export function HandControl() {
       </AnimatePresence>
 
       <AnimatePresence>
-        {cursor.visible && (style !== "hand" || handsIn === 0) && (
+        {cursor.visible && !resting && (style !== "hand" || handsIn === 0) && (
           <motion.div className="pointer-events-none fixed inset-0 z-[80]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }} aria-hidden>
             {/* trail */}
             <motion.div className="absolute left-0 top-0 h-5 w-5 rounded-full bg-violet-300/25 blur-[3px]" style={{ x: tx2, y: ty2, translateX: "-50%", translateY: "-50%" }} />
@@ -452,7 +458,7 @@ export function HandControl() {
   );
 }
 
-async function setGestures(change: { enabled?: boolean; cursor?: "hand" | "pointer" | "both"; anchor?: "index" | "palm" }) {
+async function setGestures(change: { enabled?: boolean; cursor?: "hand" | "pointer" | "both"; anchor?: "index" | "palm"; hold_ms?: number }) {
   const st = useDisplay.getState();
   if (!st.device) return;
   try {
@@ -569,13 +575,24 @@ export function GestureBadge() {
                   ]}
                   onChange={(anchor) => void setGestures({ anchor })}
                 />
+                <p className="mb-2 mt-4 text-sm text-white/70">{es ? "Mano abierta quieta para pausa / play" : "Open hand held for pause / play"}</p>
+                <Choice
+                  value={String(config.gesture_hold_ms ?? 2000)}
+                  options={[
+                    ["1000", "1 s"],
+                    ["1500", "1.5 s"],
+                    ["2000", "2 s"],
+                    ["3000", "3 s"],
+                  ]}
+                  onChange={(v) => void setGestures({ hold_ms: Number(v) })}
+                />
                 <ul className="mt-4 space-y-1 text-xs leading-relaxed text-white/55">
                   <li>{es ? "Un dedo arriba: apuntar. Dejarlo quieto 1 segundo sobre algo: tocarlo (se llena un anillo en la punta)." : "One finger up: point. Rest it on something for a second: tap it (a ring fills at the fingertip)."}</li>
                   <li>{es ? "Sobre una barra, una lista o un texto: queda agarrado, mueve el dedo para arrastrar y déjalo quieto para soltar." : "On a slider, a list or a text: it holds on; move to drag, rest to let go."}</li>
                   <li>{es ? "Pellizco (pulgar e índice): tocar al momento. Pellizco y mover: desplazar." : "Pinch (thumb and index): tap at once. Pinch and move: scroll."}</li>
                   <li>{es ? "Saludar con la mano: Nova te escucha." : "Wave your hand: Nova listens."}</li>
-                  <li>{es ? "Mano abierta quieta unos 3 segundos (se llena un anillo): pausa o reproduce. Deslizar: siguiente o anterior." : "Open hand held still about 3 seconds (a ring fills): pause or play. Swipe: next or previous."}</li>
-                  <li>{es ? "Pulgar arriba o abajo: volumen. Dos manos abiertas 3 segundos: pausa todo." : "Thumb up or down: volume. Both hands open for 3 seconds: pause all."}</li>
+                  <li>{es ? `Mano abierta quieta ${(config.gesture_hold_ms ?? 2000) / 1000} s (se llena un anillo): pausa o reproduce. Deslizar: siguiente o anterior.` : `Open hand held still ${(config.gesture_hold_ms ?? 2000) / 1000} s (a ring fills): pause or play. Swipe: next or previous.`}</li>
+                  <li>{es ? "Pulgar arriba o abajo: volumen. Dos manos abiertas, igual de tiempo: pausa todo." : "Thumb up or down: volume. Both hands open, as long: pause all."}</li>
                   <li>{es ? "Índice y meñique arriba, mantenido: modo noche." : "Index and little finger up, held: night mode."}</li>
                 </ul>
               </>

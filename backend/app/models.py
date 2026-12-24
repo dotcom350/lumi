@@ -39,6 +39,7 @@ class AppearanceSettings(BaseModel):
     night_start: str = "22:30"
     night_end: str = "06:30"
     night_mic_off: bool = True  # at night the display sleeps: no wake word (a tap still talks)
+    night_lights_off: bool = False  # turning night mode on (button, gesture, voice) also turns the lights off
     # Asked by voice ("activa el modo noche" / "desactívalo"): on or off until the next scheduled change
     # (night_end / night_start), which each display works out on its own clock, the user's local time.
     night_override: Literal["", "on", "off"] = ""
@@ -146,7 +147,8 @@ class DeviceConfig(BaseModel):
     mic_enabled: bool = True
     gestures: bool = False  # hand gestures with the display's camera (cursor, scroll, media)
     gesture_cursor: Literal["hand", "pointer", "both"] = "hand"  # a holographic hand, a ring pointer, or both
-    gesture_anchor: Literal["index", "palm"] = "index"  # the pointer at the index fingertip, or the middle of the hand
+    gesture_anchor: Literal["index", "palm"] = "index"
+    gesture_hold_ms: int = Field(default=2000, ge=800, le=5000)  # open hand held this long: play / pause  # the pointer at the index fingertip, or the middle of the hand
     input_device: str | None = None
     output_device: str | None = None
     brightness: int | None = Field(default=None, ge=0, le=100)

@@ -13,6 +13,8 @@ export interface LightsState {
   brightness?: number | null;
   color?: string | null;
   effect?: string | null;
+  speed?: number | null;
+  music?: boolean;
   error?: string | null;
 }
 
@@ -21,6 +23,7 @@ interface LightsInfo {
   state?: LightsState;
   effects?: string[];
   scenes?: Record<string, { color?: string; brightness?: number }>;
+  timer?: { active?: boolean; seconds_left?: number } | null;
   error?: string;
 }
 
@@ -31,6 +34,9 @@ export interface LightsChange {
   color?: string;
   effect?: string;
   scene?: string;
+  speed?: number;
+  music?: "classic" | "soft" | "dynamic" | "disco";
+  timer_minutes?: number;
 }
 
 /** The lights changed (here, by voice, or on another screen): every panel shows it. */
@@ -67,8 +73,9 @@ const effectName = (v: string, es: boolean) => {
 export async function setLights(change: LightsChange): Promise<LightsState | null> {
   const lang = useDisplay.getState().settings?.general.language ?? "en";
   try {
-    const r = await api.put<{ state: LightsState }>(`/api/lights?lang=${lang}`, change);
+    const r = await api.put<{ state: LightsState; timer?: LightsInfo["timer"] }>(`/api/lights?lang=${lang}`, change);
     window.dispatchEvent(new CustomEvent(LIGHTS_EVENT, { detail: r.state }));
+    if (r.timer !== undefined) window.dispatchEvent(new CustomEvent(LIGHTS_EVENT + ":timer", { detail: r.timer }));
     return r.state;
   } catch (e) {
     useDisplay.getState().notify((lang === "es" ? "Luces: " : "Lights: ") + (e as Error).message, "error");
@@ -83,6 +90,8 @@ export function LightsButton() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [bright, setBright] = useState<number | null>(null);
+  const [speed, setSpeed] = useState<number | null>(null);
+  const speedTimer = useRef<number>();
   const box = useRef<HTMLDivElement>(null);
   const timer = useRef<number>();
 
@@ -101,10 +110,13 @@ export function LightsButton() {
       const state = (e as CustomEvent<LightsState>).detail;
       setInfo((i) => (i ? { ...i, state: { ...i.state, ...state } } : i));
     };
+    const timerChanged = (e: Event) => setInfo((i) => (i ? { ...i, timer: (e as CustomEvent<LightsInfo["timer"]>).detail } : i));
     window.addEventListener(LIGHTS_EVENT, changed);
+    window.addEventListener(LIGHTS_EVENT + ":timer", timerChanged);
     return () => {
       clearInterval(id);
       window.removeEventListener(LIGHTS_EVENT, changed);
+      window.removeEventListener(LIGHTS_EVENT + ":timer", timerChanged);
     };
   }, [load, open]);
 
@@ -112,11 +124,14 @@ export function LightsButton() {
     if (!open) return;
     void load();
     const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const id = window.setTimeout(() => setOpen(false), 45_000);
+    const close = () => setOpen(false);
+    const id = window.setTimeout(close, 45_000);
     window.addEventListener("pointerdown", away);
+    window.addEventListener("lumi:rest", close);
     return () => {
       clearTimeout(id);
       window.removeEventListener("pointerdown", away);
+      window.removeEventListener("lumi:rest", close);
     };
   }, [open, load]);
 
@@ -141,6 +156,17 @@ export function LightsButton() {
     }, 250);
   };
 
+  const slideSpeed = (v: number) => {
+    setSpeed(v);
+    window.clearTimeout(speedTimer.current);
+    speedTimer.current = window.setTimeout(async () => {
+      await setLights({ speed: v });
+      setSpeed(null);
+    }, 300);
+  };
+  const shownSpeed = speed ?? s.speed ?? 50;
+  const left = info.timer?.active && info.timer.seconds_left ? Math.max(1, Math.round(info.timer.seconds_left / 60)) : null;
+
   const status = info.error
     ? info.error
     : s.connected === false
@@ -161,7 +187,7 @@ export function LightsButton() {
       <AnimatePresence>
         {open && (
           <motion.div
-            className="glass absolute bottom-[calc(100%+0.75rem)] right-0 w-[min(24rem,92vw)] rounded-3xl p-5 text-white"
+            className="glass absolute bottom-[calc(100%+0.75rem)] right-0 max-h-[calc(100dvh-7rem)] w-[min(24rem,92vw)] overflow-y-auto overscroll-contain rounded-3xl p-5 text-white"
             initial={{ opacity: 0, y: 10, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.97 }}
@@ -256,7 +282,59 @@ export function LightsButton() {
                 </button>
               ))}
             </div>
-            <p className="mt-4 text-xs text-white/45">{es ? "También por voz: \"Nova, pon las luces en azul\"." : "Also by voice: \"Nova, set the lights to blue\"."}</p>
+            {on && s.effect && (
+              <label className="mt-4 block text-sm text-white/70">
+                {es ? "Velocidad del efecto" : "Effect speed"} · {shownSpeed}
+                <input
+                  type="range"
+                  className="lumi-range mt-2 w-full"
+                  min={1}
+                  max={100}
+                  value={shownSpeed}
+                  aria-label={es ? "Velocidad del efecto" : "Effect speed"}
+                  style={{ ["--fill" as string]: `${shownSpeed}%` }}
+                  onChange={(e) => slideSpeed(Number(e.target.value))}
+                />
+              </label>
+            )}
+
+            <p className="mt-4 text-sm text-white/70">{es ? "Con la música" : "With the music"}</p>
+            <div className="mt-2 grid grid-cols-4 gap-2">
+              {(
+                [
+                  ["soft", es ? "Suave" : "Soft"],
+                  ["classic", es ? "Clásico" : "Classic"],
+                  ["dynamic", es ? "Dinámico" : "Dynamic"],
+                  ["disco", "Disco"],
+                ] as const
+              ).map(([v, text]) => (
+                <button key={v} type="button" onClick={() => void change({ music: v })} className="h-10 rounded-full bg-white/10 text-sm text-white/80 transition hover:bg-white/20 active:scale-95">
+                  {text}
+                </button>
+              ))}
+            </div>
+
+            <p className="mt-4 text-sm text-white/70">
+              {es ? "Apagar en" : "Turn off in"}
+              {left != null && <span className="text-white"> · {es ? `se apagan en ${left} min` : `off in ${left} min`}</span>}
+            </p>
+            <div className="mt-2 grid grid-cols-4 gap-2">
+              {[15, 30, 60].map((m) => (
+                <button key={m} type="button" onClick={() => void change({ timer_minutes: m })} className="h-10 rounded-full bg-white/10 text-sm text-white/80 transition hover:bg-white/20 active:scale-95">
+                  {m} min
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={left == null}
+                onClick={() => void change({ timer_minutes: 0 })}
+                className="h-10 rounded-full bg-white/10 text-sm text-white/80 transition hover:bg-white/20 active:scale-95 disabled:opacity-30"
+              >
+                {es ? "Quitar" : "Cancel"}
+              </button>
+            </div>
+
+            <p className="mt-4 text-xs text-white/45">{es ? "Por voz, Nova lo hace todo: colores, efectos, escenas, secuencias, temporizador y horarios." : "By voice Nova does it all: colors, effects, scenes, sequences, timer and schedules."}</p>
           </motion.div>
         )}
       </AnimatePresence>

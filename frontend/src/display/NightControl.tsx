@@ -1,4 +1,4 @@
-import { Mic, MicOff, Moon, Sun } from "lucide-react";
+import { Lightbulb, LightbulbOff, Mic, MicOff, Moon, Sun } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 
@@ -16,6 +16,7 @@ export interface NightChange {
   start?: string;
   end?: string;
   mic_off?: boolean;
+  lights_off?: boolean;
 }
 
 /** Night mode from the display (the moon button, the index-and-pinky gesture): saved for every display. */
@@ -173,7 +174,25 @@ export function NightButton() {
               </span>
             </button>
 
-            <p className="mt-3 text-xs text-white/45">{es ? "Gesto: índice y meñique arriba, mantenido, para activar o desactivar." : "Gesture: hold up your index and little finger to turn it on or off."}</p>
+            <button
+              type="button"
+              onClick={() => void setNight({ lights_off: !a.night_lights_off })}
+              className="mt-2 flex w-full items-center justify-between rounded-2xl bg-white/5 px-4 py-3 text-left text-sm transition hover:bg-white/10"
+            >
+              <span className="flex items-center gap-3">
+                {a.night_lights_off ? <LightbulbOff className="h-5 w-5" /> : <Lightbulb className="h-5 w-5" />}
+                {es ? "Apagar las luces al activarlo" : "Turn the lights off with it"}
+              </span>
+              <span className={cn("h-6 w-10 rounded-full p-0.5 transition", a.night_lights_off ? "bg-emerald-400/80" : "bg-white/20")}>
+                <span className={cn("block h-5 w-5 rounded-full bg-white transition", a.night_lights_off && "translate-x-4")} />
+              </span>
+            </button>
+
+            <p className="mt-3 text-xs text-white/45">
+              {es
+                ? "Al activarlo la pantalla queda negra con solo el reloj; un toque la despierta. Gesto: índice y meñique arriba, mantenido."
+                : "Turning it on leaves a black screen with only the clock; a tap wakes it. Gesture: hold up your index and little finger."}
+            </p>
           </motion.div>
         )}
       </AnimatePresence>

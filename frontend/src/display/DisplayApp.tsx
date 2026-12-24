@@ -137,6 +137,9 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
           case "lights":
             window.dispatchEvent(new CustomEvent(LIGHTS_EVENT, { detail: msg.state }));
             break;
+          case "night_rest":
+            window.dispatchEvent(new Event("lumi:rest"));
+            break;
           case "close_panel":
             // "Cierra la gráfica": whatever covers the screen goes away (playback continues).
             set({ panel: null, timerFull: false, videoFull: false, returnTo: null });
@@ -187,9 +190,13 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
 
   // ---------------------------------------------------------------- inactivity
   const timeout = (s.settings?.general.inactivity_timeout_s ?? 20) * 1000;
+  // At night, resting: only a deliberate touch, click or key wakes the screen (not a hand in front
+  // of the camera, nor a mouse moving).
+  const restingRef = useRef(false);
   useEffect(() => {
     let timer: number;
-    const reset = () => {
+    const reset = (e?: Event) => {
+      if (restingRef.current && e && (e.type === "pointermove" || e.type === "wheel")) return;
       setIdle(false);
       clearTimeout(timer);
       timer = window.setTimeout(() => {
@@ -203,12 +210,16 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
     };
     const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"];
     events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
-    // Night mode just turned on (button, gesture): rest at once, a moment after the tap.
+    // Night mode just turned on (button, gesture, voice): everything goes, a moment after the tap,
+    // and the screen is black with the clock.
     const rest = () => {
       clearTimeout(timer);
       timer = window.setTimeout(() => {
+        restingRef.current = true;
         setIdle(true);
-        useDisplay.getState().navigate("auto");
+        const st = useDisplay.getState();
+        st.set({ panel: null, timerFull: false, videoFull: false, returnTo: null });
+        st.navigate("auto");
       }, 1200);
     };
     window.addEventListener("lumi:rest", rest);
@@ -335,6 +346,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
   const playingSomething = !!np && (np.status === "playing" || np.status === "loading" || np.status === "paused" || np.status === "error");
   const videoFull = s.videoFull && np?.engine === "browser" && np.isVideo;
   const nightRest = night && idle;
+  restingRef.current = nightRest;
 
   // Screen selection: explicit screens first, then the player, else home.
   let view: "ambient" | "music" | "weather" | "search";
@@ -344,6 +356,9 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
   // Night, nobody touching it: the dim night clock, even with music playing (it keeps playing).
   else if (nightRest && !(np?.isVideo && np.status === "playing")) view = "ambient";
   else view = "music";
+
+  const resting = nightRest && view === "ambient";
+  if (s.nightRest !== resting) queueMicrotask(() => useDisplay.getState().set({ nightRest: resting }));
 
   const wallpaper = s.device?.config.wallpaper || settings.appearance.wallpaper;
   const artwork = view === "music" && np && !night ? np.artwork : null;

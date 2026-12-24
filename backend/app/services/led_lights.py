@@ -120,6 +120,75 @@ class LedLights:
             "scenes": scenes if isinstance(scenes, dict) else {},
         }
 
+    # -- scenes, sequences, timer and schedules ---------------------------------
+    @staticmethod
+    def _name(name: str) -> str:
+        return quote(str(name).strip(), safe="")
+
+    async def save_scene(self, name: str, fields: dict[str, Any], lang: str = "en") -> Any:
+        """A scene from the given color / brightness / effect, or ({}) the light as it is now."""
+        body = change_body(fields)
+        body.pop("scene", None)
+        return await self.request("PUT", f"/api/scenes/{self._name(name)}", body, lang=lang)
+
+    async def delete_scene(self, name: str, lang: str = "en") -> Any:
+        return await self.request("DELETE", f"/api/scenes/{self._name(name)}", lang=lang)
+
+    async def sequence(self, steps: list[dict[str, Any]], repeat: int = 0, lang: str = "en") -> Any:
+        """Chained changes: each step a change plus how long to wait after it."""
+        clean = []
+        for step in steps[:100]:
+            if not isinstance(step, dict):
+                continue
+            body = change_body(step)
+            body["seconds"] = max(0.1, min(3600.0, float(step.get("seconds") or 1)))
+            clean.append(body)
+        if not clean:
+            raise LightsError("A sequence needs at least one step")
+        return await self.request("PUT", "/api/sequence", {"steps": clean, "repeat": max(0, min(10000, int(repeat or 0)))}, lang=lang)
+
+    async def stop_sequence(self, lang: str = "en") -> Any:
+        return await self.request("DELETE", "/api/sequence", lang=lang)
+
+    async def timer(self, minutes: int, do: dict[str, Any] | None = None, lang: str = "en") -> Any:
+        """In so many minutes: turn off (by default), or apply a change or a scene."""
+        body: dict[str, Any] = {"minutes": max(1, min(1440, int(minutes)))}
+        action = change_body(do or {})
+        if action:
+            body["do"] = action
+        return await self.request("PUT", "/api/timer", body, lang=lang)
+
+    async def cancel_timer(self, lang: str = "en") -> Any:
+        return await self.request("DELETE", "/api/timer", lang=lang)
+
+    async def save_schedule(self, name: str, time: str, do: dict[str, Any], days: list[int] | None = None,
+                            enabled: bool = True, lang: str = "en") -> Any:
+        action = change_body(do)
+        if not action:
+            raise LightsError("A schedule needs something to do (a color, a scene, on or off)")
+        body: dict[str, Any] = {"time": time, "enabled": enabled, "do": action}
+        if days:
+            body["days"] = sorted({int(d) for d in days if 1 <= int(d) <= 7})
+        return await self.request("PUT", f"/api/schedules/{self._name(name)}", body, lang=lang)
+
+    async def delete_schedule(self, name: str, lang: str = "en") -> Any:
+        return await self.request("DELETE", f"/api/schedules/{self._name(name)}", lang=lang)
+
+    async def overview(self, lang: str = "en") -> dict[str, Any]:
+        """Everything Nova may need to answer: state, effects, colors, scenes, timer, schedules."""
+        out: dict[str, Any] = {"state": await self.state(lang), **(await self.options(lang))}
+        for key, path in (("timer", "/api/timer"), ("schedules", "/api/schedules")):
+            try:
+                out[key] = await self.request("GET", path, lang=lang)
+            except LightsError as exc:
+                out[key] = {"error": str(exc)}
+        try:
+            music = await self.request("GET", "/api/effects", lang=lang)
+            out["music_modes"] = music.get("music", []) if isinstance(music, dict) else []
+        except LightsError:
+            pass
+        return out
+
     async def health(self) -> dict[str, Any]:
         url, _ = await self._conf()
         try:

@@ -66,6 +66,8 @@ interface DisplayState {
   /** Where the player screen wants the video card (the video itself lives in BrowserPlayer). */
   videoSlot: Rect | null;
   videoFull: boolean;
+  /** Night mode resting: a black screen with only the clock (nothing else drawn over it). */
+  nightRest: boolean;
   /** Tab the search screen opens on (home tiles). */
   searchTab: SearchTab | null;
   toast: { id: number; message: string; tone: "info" | "error" } | null;
@@ -104,6 +106,7 @@ export const useDisplay = create<DisplayState>((set) => ({
   hush: false,
   videoSlot: null,
   videoFull: false,
+  nightRest: false,
   searchTab: null,
   toast: null,
   panel: null,

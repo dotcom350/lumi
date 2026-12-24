@@ -30,6 +30,7 @@ export interface Settings {
     night_start: string;
     night_end: string;
     night_mic_off: boolean;
+    night_lights_off?: boolean;
     night_override: "" | "on" | "off";
     night_override_at: string;
     visualizer: boolean;
@@ -101,6 +102,8 @@ export interface DeviceConfig {
   gestures?: boolean;
   gesture_cursor?: "hand" | "pointer" | "both";
   gesture_anchor?: "index" | "palm";
+  /** Open hand held this long (ms) to play / pause. */
+  gesture_hold_ms?: number;
   input_device: string | null;
   output_device: string | null;
   brightness: number | null;

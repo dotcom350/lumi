@@ -143,8 +143,7 @@ export class OneEuro {
 
 // Play / pause by hand only after it is held there a good while (a ring fills meanwhile): a hand
 // passing by, or raised to wave, mustn't stop the music.
-const HOLD_TOGGLE_MS = 3000;
-const HOLD_BOTH_MS = 3000;
+const HOLD_DEFAULT_MS = 2000; // (each display can choose: GestureInterpreter.holdMs)
 const HOLD_SHOW_MS = 350; // the ring appears once a hold has lasted this long
 const HOLD_FIST_MS = 900;
 const HOLD_THUMB_MS = 450;
@@ -175,6 +174,8 @@ const PRESS_IDLE_MS = 2000; // a press that never moves lets go after this
 export class GestureInterpreter {
   /** Where the pointer sits: the index fingertip, or the middle of the hand (steadier). */
   anchor: "index" | "palm" = "index";
+  /** How long an open hand (or both) is held still to play / pause. */
+  holdMs = HOLD_DEFAULT_MS;
   cursor: CursorState = { x: 0.5, y: 0.5, visible: false, pressing: false, scrolling: false };
   /** The hold being made, if any. */
   hold: HoldState | null = null;
@@ -212,9 +213,9 @@ export class GestureInterpreter {
     // Two open hands: pause everything.
     if (hands.length >= 2 && hands.every((h) => pose(h) === "open")) {
       this.settle("both", t);
-      this.showHold("both", "pause_all", t, HOLD_BOTH_MS, toScreen({ x: (hands[0].landmarks[9].x + hands[1].landmarks[9].x) / 2, y: (hands[0].landmarks[9].y + hands[1].landmarks[9].y) / 2 }));
+      this.showHold("both", "pause_all", t, this.holdMs, toScreen({ x: (hands[0].landmarks[9].x + hands[1].landmarks[9].x) / 2, y: (hands[0].landmarks[9].y + hands[1].landmarks[9].y) / 2 }));
       this.stillFrom = null;
-      if (this.held("both", t, HOLD_BOTH_MS)) out.push({ type: "pause_all" });
+      if (this.held("both", t, this.holdMs)) out.push({ type: "pause_all" });
       this.hideCursor();
       return out;
     }
@@ -332,13 +333,13 @@ export class GestureInterpreter {
       if (busy || !this.stillFrom || Math.hypot(at.x - this.stillFrom.x, at.y - this.stillFrom.y) > STILL_MAX) this.stillFrom = { t, x: at.x, y: at.y };
       const heldFor = t - this.stillFrom.t;
       if (!this.fired.has("open")) {
-        if (heldFor >= HOLD_TOGGLE_MS) {
+        if (heldFor >= this.holdMs) {
           out.push({ type: "toggle" });
           this.fired.add("open");
           this.lastAction = t;
         } else if (heldFor >= HOLD_SHOW_MS) {
           const where = toScreen(c);
-          this.hold = { kind: "toggle", progress: heldFor / HOLD_TOGGLE_MS, x: where.x, y: where.y };
+          this.hold = { kind: "toggle", progress: heldFor / this.holdMs, x: where.x, y: where.y };
         }
       }
     } else {
@@ -430,7 +431,7 @@ export class GestureInterpreter {
   private showHold(name: string, kind: HoldState["kind"], t: number, ms: number, at: { x: number; y: number }) {
     if (this.fired.has(name) || t - this.lastAction < COOLDOWN_MS) return;
     const since = t - this.poseSince;
-    if (since >= HOLD_SHOW_MS * Math.min(1, ms / HOLD_TOGGLE_MS) && since < ms) this.hold = { kind, progress: since / ms, x: at.x, y: at.y };
+    if (since >= HOLD_SHOW_MS * Math.min(1, ms / this.holdMs) && since < ms) this.hold = { kind, progress: since / ms, x: at.x, y: at.y };
   }
 
   private held(name: string, t: number, ms: number) {

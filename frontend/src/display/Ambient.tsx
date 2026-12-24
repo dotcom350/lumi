@@ -70,7 +70,7 @@ function RestingHome({ settings, weather, now, night }: { settings: Settings; we
     >
       <motion.div animate={{ x: `${drift.x}vw`, y: `${drift.y}vh` }} transition={{ duration: 8, ease: "easeInOut" }} className={cn("flex flex-col items-center", night && "opacity-60")}>
         <Clock now={now} format={g.clock_format} style={a.clock_style} timeZone={g.timezone} night={night} size="clamp(4.5rem, min(22vmin, 19vw), 17rem)" />
-        {a.show_date && <DateLine now={now} lang={g.language} timeZone={g.timezone} className={cn("mt-[clamp(0.25rem,1vmin,1rem)] text-[clamp(1rem,2.6vmin,2rem)]", night && "text-white/50")} />}
+        {a.show_date && !night && <DateLine now={now} lang={g.language} timeZone={g.timezone} className="mt-[clamp(0.25rem,1vmin,1rem)] text-[clamp(1rem,2.6vmin,2rem)]" />}
       </motion.div>
       {!night && (
         <motion.section

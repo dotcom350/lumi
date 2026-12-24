@@ -40,10 +40,16 @@ describe("hand poses", () => {
 describe("gestures", () => {
   it("an open hand held still plays / pauses, once", () => {
     const g = new GestureInterpreter();
-    expect(run(g, () => [hand(OPEN)], 0, 2800)).toEqual([]); // not yet: it must be held about 3 seconds
+    expect(run(g, () => [hand(OPEN)], 0, 1800)).toEqual([]); // not yet: held 2 seconds by default
     expect(g.hold?.kind).toBe("toggle");
     expect(g.hold!.progress).toBeGreaterThan(0.8);
-    expect(run(g, () => [hand(OPEN)], 2800, 6000)).toEqual(["toggle"]);
+    expect(run(g, () => [hand(OPEN)], 1850, 6000)).toEqual(["toggle"]);
+  });
+
+  it("the play / pause hold time can be changed", () => {
+    const g = new GestureInterpreter();
+    g.holdMs = 1000;
+    expect(run(g, () => [hand(OPEN)], 0, 1400)).toEqual(["toggle"]);
   });
 
   it("a swipe skips, and isn't also a pause", () => {

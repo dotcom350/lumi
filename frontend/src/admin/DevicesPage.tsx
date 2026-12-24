@@ -181,12 +181,24 @@ function DeviceCard({ device, onChange, onSecret }: { device: Device; onChange: 
           <p className="text-[15px]">Hand gestures</p>
           <p className="text-xs text-muted-foreground">
             Uses the display's front camera, on the device only (no video leaves it). One finger up: cursor · rest it 1 s on something: tap (on sliders and lists it holds on to drag) · pinch: tap · pinch and move: scroll or drag the timeline ·
-            two fingers: scroll · open hand held still ~3 s: play/pause, swipe: next/previous · both hands open ~3 s: pause all · thumb up/down: volume · fist held: back ·
+            two fingers: scroll · open hand held still (time below): play/pause, swipe: next/previous · both hands open: pause all · thumb up/down: volume · fist held: back ·
             index and little finger held: night mode · wave: talk to the assistant.
           </p>
         </div>
         <Switch checked={!!device.config.gestures} onCheckedChange={(v) => setConfig({ gestures: v })} aria-label="Hand gestures" />
       </div>
+      {device.config.gestures && (
+        <Row label="Pause / play hold" hint={`Open hand held still ${((device.config.gesture_hold_ms ?? 2000) / 1000).toFixed(1)} s (both hands: pause all)`}>
+          <Slider
+            value={[device.config.gesture_hold_ms ?? 2000]}
+            min={1000}
+            max={4000}
+            step={500}
+            onValueCommit={([v]) => setConfig({ gesture_hold_ms: v })}
+            aria-label="Pause / play hold"
+          />
+        </Row>
+      )}
 
       {device.agent_online && (
         <>

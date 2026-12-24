@@ -273,23 +273,61 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "lights",
-            "description": "The house lights (an LED strip): turn them on or off, change color, brightness or effect, or "
-                           "apply a saved scene ('enciende las luces', 'apaga la luz', 'pon las luces en azul', "
-                           "'baja la luz', 'luz al 30', 'modo relax', 'pon un efecto arcoíris', 'cómo están las luces'). "
-                           "Send only what changes. Colors: a name (rojo, azul, cálido, blanco…) or #rrggbb. Saved scenes "
-                           "include Cocinar, Cena, Relax and Noche. Effects: fade_colors_slow, fade_colors_quick, "
-                           "switch_all_preset_colors, flash_all_preset_colors, strobe_rgb, blink_<color>, show_<color>…",
+            "description": "Everything about the house lights (an LED strip). Examples: 'enciende las luces' (on), 'apaga la luz' "
+                           "(off), 'pon las luces en azul' / 'luz cálida' (set color), 'baja la luz' (set brightness_step -20), "
+                           "'luz al 30' (set brightness 30), 'pon un efecto arcoíris' (set effect fade_colors_slow), 'más rápido' "
+                           "(set speed), 'que bailen con la música' (set music), 'apágalas poco a poco' (off with transition), "
+                           "'modo relax' / 'escena cena' (scene), 'guarda esta luz como Lectura' (save_scene), 'borra la escena X' "
+                           "(delete_scene), 'alterna rojo y azul cada segundo' (sequence), 'para la secuencia' (stop_sequence), "
+                           "'apaga las luces en 30 minutos' (timer), 'enciende las luces en 5 minutos' (timer, power true), "
+                           "'en 10 minutos pon la escena Noche' (timer, scene), 'quita el temporizador' (cancel_timer), "
+                           "'enciende las luces cada mañana a las 7' (schedule, time 07:00, power true, no days = every day), "
+                           "'de lunes a viernes a las 6:30 luz blanca' (schedule, days 1-5, color), 'apágalas cada noche a "
+                           "las 23:00' (schedule, power false), 'borra el horario X' (delete_schedule), 'cómo están "
+                           "las luces' / 'qué efectos hay' / 'qué escenas tengo' (status, which lists everything). Send only "
+                           "what changes. Colors: a name (rojo, azul, verde, amarillo, naranja, morado, rosa, cian, blanco, "
+                           "cálido, frío…), #rrggbb or 'random'. Effects: show_<color>, blink_<color>, flash_<color> (red, "
+                           "green, blue, yellow, teal, purple, white), fade_colors_slow, fade_colors_quick, switch_rgb, "
+                           "switch_all_preset_colors, flash_all_preset_colors, fade_red_green, fade_red_blue, fade_green_blue, "
+                           "strobe_rgb, strobe_all_colors. Music modes: classic, soft, dynamic, disco. For timer and schedule "
+                           "the color / brightness / effect / scene / power fields say what to do then (a timer with nothing "
+                           "turns them off).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["on", "off", "toggle", "set", "scene", "status"],
-                               "description": "set: change color / brightness / effect (turns them on)"},
+                    "action": {"type": "string", "enum": ["on", "off", "toggle", "set", "scene", "save_scene", "delete_scene",
+                                                          "sequence", "stop_sequence", "timer", "cancel_timer", "schedule",
+                                                          "delete_schedule", "status"]},
                     "color": {"type": "string"},
                     "brightness": {"type": "integer", "description": "0-100"},
                     "brightness_step": {"type": "integer", "description": "-100..100: brighter (+) or dimmer (-)"},
                     "effect": {"type": "string"},
-                    "scene": {"type": "string"},
-                    "transition": {"type": "number", "description": "fade seconds, optional"},
+                    "speed": {"type": "integer", "description": "effect speed 1-100"},
+                    "music": {"type": "string", "enum": ["classic", "soft", "dynamic", "disco"],
+                              "description": "lights follow the music (the strip's microphone)"},
+                    "transition": {"type": "number", "description": "fade seconds"},
+                    "power": {"type": "boolean", "description": "for timer / schedule: on or off then"},
+                    "scene": {"type": "string", "description": "scene to apply (scene, timer, schedule)"},
+                    "name": {"type": "string", "description": "name of the scene or schedule to save or delete"},
+                    "steps": {
+                        "type": "array",
+                        "description": "sequence steps, in order",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "color": {"type": "string"},
+                                "brightness": {"type": "integer"},
+                                "effect": {"type": "string"},
+                                "transition": {"type": "number"},
+                                "seconds": {"type": "number", "description": "wait after this step"},
+                            },
+                        },
+                    },
+                    "repeat": {"type": "integer", "description": "sequence repetitions; 0 = forever"},
+                    "minutes": {"type": "integer", "description": "timer minutes (1-1440)"},
+                    "time": {"type": "string", "description": "schedule time HH:MM"},
+                    "days": {"type": "array", "items": {"type": "integer"}, "description": "schedule days, 1 = Monday … 7 = Sunday; omit for every day"},
+                    "enabled": {"type": "boolean", "description": "schedule on (default) or paused"},
                 },
                 "required": ["action"],
             },
@@ -1025,6 +1063,8 @@ class Assistant:
         await self.store.update({"appearance": {"night_override": "on" if on else "off", "night_override_at": at}})
         if on:
             await self.hub.to_displays(device_id, {"type": "navigate", "screen": "home"})
+            await self.hub.to_all_displays({"type": "night_rest"})
+            await self.night_lights()
         return {
             "night_mode": on,
             "until": until,
@@ -1034,27 +1074,84 @@ class Assistant:
             "end_conversation": on,
         }
 
+    async def night_lights(self) -> None:
+        """Night mode turned on: the lights go off too, when that's chosen (never blocks night mode)."""
+        settings = await self.store.get()
+        if not settings.appearance.night_lights_off or not await self.lights.configured():
+            return
+        try:
+            await self.lights_changed(await self.lights.change({"power": False}))
+        except LightsError as exc:
+            log.info("night mode: lights not turned off: %s", exc)
+
     async def lights_changed(self, state: dict[str, Any]) -> None:
         """Every screen shows the lights as they are now."""
         await self.hub.to_all_displays({"type": "lights", "state": state})
 
-    async def _t_lights(self, device_id: str, action: str, language: str = "en", **fields: Any) -> dict[str, Any]:
+    async def _t_lights(self, device_id: str, action: str, language: str = "en", name: str | None = None,
+                        steps: list[dict[str, Any]] | None = None, repeat: int | None = None, minutes: int | None = None,
+                        time: str | None = None, days: list[int] | None = None, enabled: bool | None = None,
+                        **fields: Any) -> dict[str, Any]:
+        lights = self.lights
+        change = {k: v for k, v in fields.items() if v not in (None, "")}
         try:
             if action == "status":
-                state = await self.lights.state(language)
-            elif action == "toggle":
-                state = await self.lights.toggle(language)
-            elif action in ("on", "off"):
-                extra = {k: v for k, v in fields.items() if v not in (None, "")} if action == "on" else {}
-                state = await self.lights.change({"power": action == "on", **extra}, language)
+                return {"ok": True, **(await lights.overview(language))}
+            if action == "toggle":
+                result = await lights.toggle(language)
+            elif action == "on":
+                change.pop("power", None)
+                result = await lights.change({"power": True, **change}, language)
+            elif action == "off":
+                body: dict[str, Any] = {"power": False}
+                if change.get("transition"):
+                    body["transition"] = change["transition"]  # "poco a poco"
+                result = await lights.change(body, language)
             elif action == "scene":
-                state = await self.lights.change({"scene": fields.get("scene")}, language)
-            else:
-                state = await self.lights.change(fields, language)
+                result = await lights.change({"scene": change.get("scene") or name}, language)
+            elif action == "save_scene":
+                if not name:
+                    return {"ok": False, "error": "Say the scene's name"}
+                change.pop("power", None)
+                await lights.save_scene(name, change, language)
+                return {"ok": True, "saved_scene": name, "scenes": (await lights.options(language)).get("scenes")}
+            elif action == "delete_scene":
+                await lights.delete_scene(name or change.get("scene", ""), language)
+                return {"ok": True, "deleted_scene": name or change.get("scene")}
+            elif action == "sequence":
+                await lights.sequence(steps or [], repeat or 0, language)
+                return {"ok": True, "sequence": len(steps or []), "repeat": repeat or 0}
+            elif action == "stop_sequence":
+                await lights.stop_sequence(language)
+                result = await lights.state(language)
+            elif action == "timer":
+                if not minutes:
+                    return {"ok": False, "error": "Say in how many minutes"}
+                timer = await lights.timer(minutes, change, language)
+                return {"ok": True, "timer": timer}
+            elif action == "cancel_timer":
+                await lights.cancel_timer(language)
+                return {"ok": True, "timer": None}
+            elif action == "schedule":
+                if not time:
+                    return {"ok": False, "error": "A schedule needs a time (HH:MM)"}
+                if not name:  # "cada mañana a las 7": named after what it does and when
+                    what = "on" if change.get("power") else "off" if change.get("power") is False else (change.get("scene") or change.get("color") or "luces")
+                    name = f"{what} {time}"
+                saved = await lights.save_schedule(name, time, change, days, enabled if enabled is not None else True, language)
+                return {"ok": True, "schedule": name, "saved": saved}
+            elif action == "delete_schedule":
+                await lights.delete_schedule(name or "", language)
+                return {"ok": True, "deleted_schedule": name}
+            else:  # set
+                change.pop("power", None)
+                result = await lights.change(change, language)
         except LightsError as exc:
             return {"ok": False, "error": str(exc)}
-        if action != "status" and isinstance(state, dict):
-            await self.lights_changed(state)
+        except (TypeError, ValueError) as exc:
+            return {"ok": False, "error": f"Bad value: {exc}"}
+        state = result if isinstance(result, dict) and "power" in result else await lights.state(language)
+        await self.lights_changed(state)
         return {"ok": True, "state": state}
 
     async def _t_close_panel(self, device_id: str, language: str = "en") -> dict[str, Any]:
