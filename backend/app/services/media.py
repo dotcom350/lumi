@@ -46,6 +46,8 @@ class MediaService:
         self.youtube = youtube
         self.radio = radio
         self.local = local
+        # Per device: what the last YouTube/radio request could also have played, for when its stream fails.
+        self._options: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ play
     async def play(self, device_id: str, provider: str, *, uri: str | None = None, query: str | None = None,
@@ -136,6 +138,9 @@ class MediaService:
                     raise MediaError(f"No YouTube results for {query}")
                 meta = await self._pick("youtube", results, "id")
                 uri = meta["id"]
+                self._options[device_id] = {"provider": "youtube", "results": results, "tried": {uri}, "query": query, "kind": kind}
+            else:
+                self._options[device_id] = {"provider": "youtube", "results": None, "tried": {uri}, "query": meta.get("title"), "kind": kind}
             return await self._play_youtube(device_id, uri, meta), uri, {**meta, "kind": "video"}
         if provider == "radio":
             if not uri:
@@ -144,6 +149,9 @@ class MediaService:
                     raise MediaError(f"I couldn't find a radio station called {query}")
                 meta = await self._pick("radio", results, "uri")
                 uri = meta["uri"]
+                self._options[device_id] = {"provider": "radio", "results": results, "tried": {uri}, "query": query, "kind": None}
+            else:
+                self._options[device_id] = {"provider": "radio", "results": None, "tried": {uri}, "query": meta.get("title"), "kind": None}
             return await self._play_browser(device_id, "radio", uri, meta), uri, {**meta, "kind": "station"}
         if provider == "local":
             if not uri:
@@ -162,6 +170,50 @@ class MediaService:
             result = await self._play_browser(device_id, "local", f"/api/local/stream/{uri}", {**meta, "queue": queue})
             return result, uri, meta
         raise MediaError(f"Unknown provider {provider}")
+
+    # ------------------------------------------------------------------ a stream that doesn't work
+    MAX_FALLBACKS = 4
+
+    async def alternative(self, device_id: str, provider: str, uri: str, title: str | None) -> dict[str, Any] | None:
+        """Another result for the request whose stream (`uri`) failed: the next search result not tried
+        yet, or one found by searching its title. None when there is nothing else (or enough was tried)."""
+        if provider not in ("youtube", "radio"):
+            return None
+        opt = self._options.get(device_id)
+        if not opt or opt["provider"] != provider or uri not in opt["tried"]:
+            opt = {"provider": provider, "results": None, "tried": {uri}, "query": title, "kind": None}
+            self._options[device_id] = opt
+        if len(opt["tried"]) > self.MAX_FALLBACKS:
+            return None
+        key = "id" if provider == "youtube" else "uri"
+        if opt["results"] is not None and not any(r.get(key) not in opt["tried"] for r in opt["results"]):
+            opt["results"] = None  # the first results are used up: search again by the title
+            opt["query"] = title or opt["query"]
+        if opt["results"] is None:
+            query = opt["query"] or title
+            if not query:
+                return None
+            try:
+                if provider == "youtube":
+                    opt["results"] = await self.youtube.search(query, limit=8, music=opt.get("kind") == "music")
+                else:
+                    opt["results"] = await self.radio.search(query, limit=12)
+            except Exception as exc:  # noqa: BLE001
+                log.info("no alternative for %s on %s: %s", uri, provider, exc)
+                return None
+        return next((r for r in opt["results"] or [] if r.get(key) and r.get(key) not in opt["tried"]), None)
+
+    async def play_alternative(self, device_id: str, provider: str, item: dict[str, Any]) -> dict[str, Any]:
+        key = "id" if provider == "youtube" else "uri"
+        opt = self._options.setdefault(device_id, {"provider": provider, "results": [item], "tried": set(), "query": None, "kind": None})
+        opt["tried"].add(item[key])
+        if provider == "youtube":
+            result = await self._play_youtube(device_id, item["id"], item)
+            await self._remember("youtube", item["id"], {**item, "kind": "video"})
+        else:
+            result = await self._play_browser(device_id, "radio", item["uri"], item)
+            await self._remember("radio", item["uri"], {**item, "kind": "station"})
+        return result
 
     async def _play_spotify(self, device_id: str, uri: str | None, query: str | None, kind: str | None, shuffle: bool | None) -> dict[str, Any]:
         item: dict[str, Any] | None = None

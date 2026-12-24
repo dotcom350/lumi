@@ -49,6 +49,22 @@ def describe(code: int, lang: str) -> tuple[str, str]:
     return key, es if lang == "es" else en
 
 
+def _at(block: dict[str, Any], key: str, i: int) -> Any:
+    values = block.get(key) or []
+    return values[i] if i < len(values) else None
+
+
+_POINTS_ES = ["norte", "noreste", "este", "sureste", "sur", "suroeste", "oeste", "noroeste"]
+_POINTS_EN = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
+
+
+def compass(degrees: float | None, lang: str) -> str | None:
+    """Where the wind comes FROM, as a word: 0° = norte."""
+    if degrees is None:
+        return None
+    return (_POINTS_ES if lang == "es" else _POINTS_EN)[round(float(degrees) / 45) % 8]
+
+
 class WeatherService:
     def __init__(self) -> None:
         self._cache: dict[tuple, tuple[float, dict[str, Any]]] = {}
@@ -61,13 +77,16 @@ class WeatherService:
         params = {
             "latitude": lat,
             "longitude": lon,
-            "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m",
-            "daily": "temperature_2m_max,temperature_2m_min,sunrise,sunset,weather_code,precipitation_probability_max",
-            "hourly": "temperature_2m,weather_code",
+            "current": ("temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m,"
+                        "wind_direction_10m,wind_gusts_10m,precipitation,cloud_cover,pressure_msl,visibility,uv_index,dew_point_2m"),
+            "daily": ("temperature_2m_max,temperature_2m_min,sunrise,sunset,weather_code,precipitation_probability_max,"
+                      "precipitation_sum,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,uv_index_max"),
+            "hourly": "temperature_2m,weather_code,precipitation_probability,wind_speed_10m",
             "forecast_days": 10,
             "forecast_hours": 12,
             "timezone": "auto",
             "temperature_unit": unit,
+            "wind_speed_unit": "mph" if unit == "fahrenheit" else "kmh",
         }
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.get(FORECAST, params=params)
@@ -82,6 +101,15 @@ class WeatherService:
             "apparent": round(cur["apparent_temperature"]),
             "humidity": cur["relative_humidity_2m"],
             "wind": cur["wind_speed_10m"],
+            "wind_unit": "mph" if unit == "fahrenheit" else "km/h",
+            "wind_direction": cur.get("wind_direction_10m"),
+            "wind_gusts": cur.get("wind_gusts_10m"),
+            "precipitation_mm": cur.get("precipitation"),
+            "cloud_cover": cur.get("cloud_cover"),
+            "pressure_hpa": cur.get("pressure_msl"),
+            "visibility_m": cur.get("visibility"),
+            "uv_index": cur.get("uv_index"),
+            "dew_point": None if cur.get("dew_point_2m") is None else round(cur["dew_point_2m"]),
             "code": cur["weather_code"],
             "condition": condition,
             "description": text,
@@ -102,6 +130,13 @@ class WeatherService:
                     "min": round(daily["temperature_2m_min"][i]),
                     "condition": describe(int(daily["weather_code"][i]), lang)[0],
                     "precipitation": daily["precipitation_probability_max"][i],
+                    "precipitation_mm": _at(daily, "precipitation_sum", i),
+                    "wind_max": _at(daily, "wind_speed_10m_max", i),
+                    "gusts_max": _at(daily, "wind_gusts_10m_max", i),
+                    "wind_direction": _at(daily, "wind_direction_10m_dominant", i),
+                    "uv_max": _at(daily, "uv_index_max", i),
+                    "sunrise": daily["sunrise"][i],
+                    "sunset": daily["sunset"][i],
                 }
                 for i in range(len(daily["time"]))
             ],
@@ -110,6 +145,8 @@ class WeatherService:
                     "time": data["hourly"]["time"][i],
                     "temperature": round(data["hourly"]["temperature_2m"][i]),
                     "condition": describe(int(data["hourly"]["weather_code"][i]), lang)[0],
+                    "precipitation": _at(data["hourly"], "precipitation_probability", i),
+                    "wind": _at(data["hourly"], "wind_speed_10m", i),
                 }
                 for i in range(len(data["hourly"]["time"]))
             ],

@@ -8,6 +8,7 @@ back so the model can phrase an accurate answer.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
@@ -25,6 +26,7 @@ from ..config import Config
 from . import chatgpt, codex, gemini, localtime, meta_ai, nvidia, openai_compat, openrouter
 from .calendar import CalendarService
 from .hub import Hub
+from .markets import MarketError, MarketService
 from .media import MediaError, MediaService
 from .settings_store import SettingsStore
 from .speech import SpeechService
@@ -84,7 +86,7 @@ TOOLS: list[dict[str, Any]] = [
             "description": "Search YouTube and play the best matching video on the display.",
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string"}, "variety": {"type": "boolean", "description": "true when the request is a mood, genre or 'something' (relaxing music, jazz, something to dance to): each time a different pick, avoiding what played recently. false for a specific song, artist, album or station."}, "room": ROOM_PARAM},
+                "properties": {"query": {"type": "string"}, "full_screen": {"type": "boolean", "description": "true when they ask for it full screen (\"en pantalla completa\", \"en grande\")."}, "variety": {"type": "boolean", "description": "true when the request is a mood, genre or 'something' (relaxing music, jazz, something to dance to): each time a different pick, avoiding what played recently. false for a specific song, artist, album or station."}, "room": ROOM_PARAM},
                 "required": ["query"],
             },
         },
@@ -137,13 +139,42 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
-        "function": {"name": "get_weather", "description": "Current weather, today's forecast and the forecast for the coming days (up to 10). For a question about tomorrow, the weekend or a weekday, set 'days' to cover it and answer about that day.",
+        "function": {"name": "get_weather", "description": (
+            "Weather at home (or in another place with 'location'): temperature, feels-like, condition, humidity, wind "
+            "speed, direction and gusts, rain chance and amount, UV index, cloud cover, pressure, visibility, dew point, "
+            "sunrise and sunset, the next hours and the forecast for the coming days (up to 10). Use it for ANY question "
+            "about the weather or one of those details (\"¿a qué velocidad va el viento?\", \"¿va a llover?\", \"¿hay "
+            "mucho sol?\"), and answer exactly what was asked from it. For tomorrow, the weekend or a weekday, set 'days' "
+            "to cover it and answer about that day."),
                      "parameters": {"type": "object", "properties": {
-                         "days": {"type": "integer", "description": "How many days of forecast to include, counting today (1-10). Default 1."}}}},
+                         "days": {"type": "integer", "description": "How many days of forecast to include, counting today (1-10). Default 1."},
+                         "location": {"type": "string", "description": "A city or place other than home, only when the user names one."}}}},
     },
     {
         "type": "function",
         "function": {"name": "get_time", "description": "Current local date and time.", "parameters": {"type": "object", "properties": {}}},
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_market",
+            "description": (
+                "Live prices with a chart on screen (Market View): crypto (Bitcoin, Ethereum, Solana…, from CoinGecko), the Cuban "
+                "exchange rates of every currency elTOQUE follows (USD, EUR, MLC, CAD, MXN, ZELLE, CLA, GBP, CHF, JPY, CNY…, the "
+                "informal street rate in CUP plus the official bank table) and official rates between two currencies (ECB). ALWAYS "
+                "use it for any price, rate, exchange or market question (\"¿cómo está Bitcoin?\", \"¿a cuánto está el dólar?\", "
+                "\"¿cuánto valía ayer?\", \"¿cómo ha cambiado esta semana?\", \"compárame el dólar con el euro\", \"analiza la "
+                "tendencia\"), and call it again for each follow-up so the screen follows the conversation: keep the same asset "
+                "and change only what was asked (range, compare, focus). A currency on its own (\"el dólar\", \"el euro\", \"el "
+                "MLC\") means its rate in Cuban pesos (CUP)."),
+            "parameters": {"type": "object", "properties": {
+                "asset": {"type": "string", "description": "What to price: BTC, ETH, bitcoin, USD, EUR, MLC, \"USD/EUR\"…"},
+                "quote": {"type": "string", "description": "Currency to price it in, only if the user says one (e.g. EUR for Bitcoin in euros, or USD/EUR between currencies)."},
+                "compare": {"type": "string", "description": "A second asset drawn on the same chart (\"compárame el dólar con el euro\" -> asset USD, compare EUR)."},
+                "range": {"type": "string", "enum": ["1h", "24h", "7d", "1m", "1y"], "description": "Time span of the chart: today/now 24h, this week 7d, this month 1m, this year 1y."},
+                "focus": {"type": "string", "enum": ["yesterday", "trend"], "description": "yesterday: point at yesterday's value; trend: mark the highs, lows and big moves while you explain them."},
+            }, "required": ["asset"]},
+        },
     },
     {
         "type": "function",
@@ -187,6 +218,14 @@ TOOLS: list[dict[str, Any]] = [
             "name": "list_timers",
             "description": "The running timers and the alarms that are set, with the time left or the time they ring.",
             "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "video_fullscreen",
+            "description": "Show the video that is playing full screen (full=true: \"ponlo en pantalla completa\", \"más grande\") or back in its card (false: \"quita la pantalla completa\", \"hazlo pequeño\").",
+            "parameters": {"type": "object", "properties": {"full": {"type": "boolean"}}, "required": ["full"]},
         },
     },
     {
@@ -364,6 +403,8 @@ class Assistant:
         self.favorites = favorites
         self.playlists = playlists
         self.skills = skills
+        self.markets = MarketService()
+        self._stream_failures: dict[tuple[str, str], float] = {}
         self._history: dict[str, list[dict[str, Any]]] = {}
         self.gateway_models = openai_compat.ModelCache()
         self._handlers: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
@@ -375,12 +416,14 @@ class Assistant:
             "set_volume": self._t_set_volume,
             "now_playing": self._t_now_playing,
             "get_weather": self._t_weather,
+            "get_market": self._t_market,
             "get_time": self._t_time,
             "run_skill": self._t_run_skill,
             "set_alarm": self._t_set_alarm,
             "list_timers": self._t_list_timers,
             "stop_alarm": self._t_stop_alarm,
             "show_timers": self._t_show_timers,
+            "video_fullscreen": self._t_video_fullscreen,
             "set_timer": self._t_set_timer,
             "cancel_timer": self._t_cancel_timer,
             "show_screen": self._t_show_screen,
@@ -422,6 +465,8 @@ class Assistant:
                           follow_up: bool = False) -> dict[str, Any]:
         settings = await self.store.get()
         language = language or _guess_language(text, settings.general.language)
+        last = next((m["content"] for m in reversed(self._history.get(device_id, [])) if m["role"] == "assistant"), "")
+        closing = is_closing(text, settings.voice.wake_name, str(last).rstrip().endswith("?"))
         await self.hub.set_assistant_state(device_id, "processing", transcript=text)
         actions: list[dict[str, Any]] = []
         brains = await self.brains(settings)
@@ -444,7 +489,11 @@ class Assistant:
             return {"ok": True, "transcript": text, "reply": None, "ignored": True}
         # A quick confirmation is in the user's language whatever the title in it (e.g. "Playing La Bamba").
         quick = bool(actions) and reply == _quick_reply(actions[-1:], language, settings.voice.user_title)
-        return await self._finish(device_id, text, reply, language, speak, actions, voice_language=language if quick else None)
+        result = await self._finish(device_id, text, reply, language, speak, actions, voice_language=language if quick else None)
+        if closing:  # "gracias", "para", "eso es todo": the display stops listening after this reply
+            result["end"] = True
+            result["expects_reply"] = False
+        return result
 
     async def _finish(self, device_id: str, text: str, reply: str, language: str, speak: bool,
                       actions: list[dict[str, Any]], error: bool = False, voice_language: str | None = None) -> dict[str, Any]:
@@ -627,7 +676,7 @@ class Assistant:
             "Skill texts are the exception: read those in their own language, as the skill says. Answer "
             f"in {brevity}, plain spoken text with no markdown, lists or emoji. "
             + (f"Address the user as “{title}” (in English use the equivalent, e.g. “sir”). " if title else "")
-            + "Use the tools for any action (music, video, volume, timers, screens, weather, time, "
+            + "Use the tools for any action (music, video, volume, timers, screens, weather, time, prices and exchange rates, "
             "saving what's playing to favorites, clearing or forgetting the recently-played history, "
             "and making, filling and playing the user's own playlists). "
             "If a request is missing what you need to act (e.g. “open YouTube” or “play something” without saying what), "
@@ -637,6 +686,8 @@ class Assistant:
             f"Today is {_today(settings)}. "
             f"The default music provider is {settings.media.default_music_provider}. "
             "Convert spoken durations to seconds for timers. "
+            "For any price, exchange rate (Cuba's included) or crypto question use get_market, never a skill, and call it "
+            "again on every follow-up about it so the chart on screen follows what you say. "
             "After setting a timer or an alarm, confirm it and always end by asking whether to leave it full screen "
             "(e.g. “¿Lo dejo en pantalla completa?”); if they say yes, call show_timers with full_screen=true."
         )
@@ -647,7 +698,7 @@ class Assistant:
             return {"ok": False, "error": f"unknown tool {name}"}
         try:
             return {"ok": True, **(await handler(device_id, language=language, **_clean_args(args)))}
-        except MediaError as exc:
+        except (MediaError, MarketError) as exc:
             return {"ok": False, "error": str(exc)}
         except TypeError as exc:
             return {"ok": False, "error": f"bad arguments: {exc}"}
@@ -678,9 +729,17 @@ class Assistant:
         return {"playing": result}
 
     async def _t_play_youtube(self, device_id: str, query: str, room: str | None = None, variety: bool | None = None,
-                              language: str = "en") -> dict[str, Any]:
+                              full_screen: bool | None = None, language: str = "en") -> dict[str, Any]:
         target = await self._target(device_id, room)
-        return {"playing": await self.media.play(target, "youtube", query=query, variety=bool(variety))}
+        playing = await self.media.play(target, "youtube", query=query, variety=bool(variety))
+        if full_screen:  # after the load (which opens it in its card), on the same socket: it arrives in order
+            await self.hub.to_displays(target, {"type": "video_full", "full": True})
+        return {"playing": playing, **({"full_screen": True} if full_screen else {})}
+
+    async def _t_video_fullscreen(self, device_id: str, full: bool, language: str = "en") -> dict[str, Any]:
+        if not await self.hub.to_displays(device_id, {"type": "video_full", "full": bool(full)}):
+            raise MediaError("No display is connected")
+        return {"full_screen": bool(full)}
 
     async def _t_play_radio(self, device_id: str, query: str, room: str | None = None, variety: bool | None = None,
                             language: str = "en") -> dict[str, Any]:
@@ -709,21 +768,95 @@ class Assistant:
     async def _t_now_playing(self, device_id: str, language: str = "en") -> dict[str, Any]:
         return {"now_playing": self.media.now_playing(device_id)}
 
-    async def _t_weather(self, device_id: str, days: int | None = None, language: str = "en") -> dict[str, Any]:
+    async def _t_weather(self, device_id: str, days: int | None = None, location: str | None = None,
+                         language: str = "en") -> dict[str, Any]:
+        from .weather import compass
+
         s = (await self.store.get()).general
-        if s.weather_latitude is None or s.weather_longitude is None:
+        lang = "es" if language == "es" else "en"
+        place = s.weather_location_name
+        lat, lon = s.weather_latitude, s.weather_longitude
+        elsewhere = bool(location and location.strip())
+        if elsewhere:
+            found = await self.weather.geocode(location.strip(), lang)
+            if not found:
+                return {"ok": False, "error": f"No place called {location} was found"}
+            hit = found[0]
+            lat, lon = hit["latitude"], hit["longitude"]
+            place = ", ".join(x for x in (hit["name"], hit.get("admin"), hit.get("country")) if x)
+        if lat is None or lon is None:
             return {"ok": False, "error": "No weather location configured in settings"}
-        w = await self.weather.current(s.weather_latitude, s.weather_longitude, s.temperature_unit, language)
-        await self.hub.to_displays(device_id, {"type": "navigate", "screen": "weather"})
-        out = {"location": s.weather_location_name, "now": f"{w['temperature']}{w['unit']} {w['description']}",
-               "high": w["today"]["max"], "low": w["today"]["min"], "rain_chance": w["today"]["precipitation"]}
+        w = await self.weather.current(lat, lon, s.temperature_unit, language)
+        if not elsewhere:  # the weather screen shows home; the display goes back once the conversation ends
+            await self.hub.to_displays(device_id, {"type": "navigate", "screen": "weather", "by_voice": True})
+        u, wu = w["unit"], w.get("wind_unit", "km/h")
+        today = w["forecast"][0] if w.get("forecast") else {}
+        out: dict[str, Any] = {
+            "location": place, "now": f"{w['temperature']}{u} {w['description']}", "unit": u, "feels_like": w.get("apparent"),
+            "humidity_percent": w.get("humidity"),
+            "wind": None if w.get("wind") is None else {"speed": f"{w['wind']} {wu}", "from": compass(w.get("wind_direction"), lang),
+                     "gusts": None if w.get("wind_gusts") is None else f"{w['wind_gusts']} {wu}"},
+            "uv_index": w.get("uv_index"), "cloud_cover_percent": w.get("cloud_cover"),
+            "pressure_hpa": w.get("pressure_hpa"), "dew_point": w.get("dew_point"),
+            "visibility_km": None if w.get("visibility_m") is None else round(w["visibility_m"] / 1000, 1),
+            "precipitation_now_mm": w.get("precipitation_mm"),
+            "today": {"high": w["today"]["max"], "low": w["today"]["min"], "rain_chance_percent": w["today"].get("precipitation"),
+                      "rain_mm": today.get("precipitation_mm"), "max_wind": today.get("wind_max") and f"{today['wind_max']} {wu}",
+                      "max_gusts": today.get("gusts_max") and f"{today['gusts_max']} {wu}", "uv_max": today.get("uv_max"),
+                      "sunrise": (w["today"].get("sunrise") or "")[11:16], "sunset": (w["today"].get("sunset") or "")[11:16]},
+            "next_hours": [{"time": h["time"][11:16], "temp": h["temperature"], "rain_chance_percent": h.get("precipitation"),
+                            "wind": h.get("wind") and f"{h['wind']} {wu}"} for h in (w.get("hourly") or [])[:6]],
+        }
         n = max(1, min(10, int(days or 1)))
         if n > 1:
-            out["unit"] = w["unit"]
             out["forecast"] = [{"date": d["date"], "weekday": dt.date.fromisoformat(d["date"]).strftime("%A"), "high": d["max"],
-                                "low": d["min"], "condition": d["condition"], "rain_chance": d.get("precipitation")}
+                                "low": d["min"], "condition": d["condition"], "rain_chance_percent": d.get("precipitation"),
+                                "rain_mm": d.get("precipitation_mm"), "max_wind": d.get("wind_max") and f"{d['wind_max']} {wu}",
+                                "wind_from": compass(d.get("wind_direction"), lang), "uv_max": d.get("uv_max")}
                                for d in w["forecast"][:n]]
+        out = {k: v for k, v in out.items() if v not in (None, [], {})}
+        out["note"] = ("Temperatures are in the given unit. Answer only what was asked, from these values; say units in "
+                       "words (kilómetros por hora, grados).")
         return out
+
+    async def _t_market(self, device_id: str, asset: str, quote: str | None = None, compare: str | None = None,
+                        range: str | None = None, focus: str | None = None, language: str = "en") -> dict[str, Any]:  # noqa: A002
+        settings = await self.store.get()
+        lang = "es" if (language or settings.general.language) == "es" else "en"
+        panel = await self.markets.panel(asset, quote, range, compare, focus, lang=lang)
+        await self.hub.to_displays(device_id, {"type": "panel", "panel": panel})
+        return self.markets.summary(panel)
+
+    async def stream_failed(self, device_id: str, provider: str, uri: str, title: str | None = None) -> None:
+        """A display gave up on a stream (YouTube, radio): say so and put on another result instead."""
+        key = (device_id, uri)
+        now = time.time()
+        if now - self._stream_failures.get(key, 0) < 30:  # reported twice (two displays, a retry)
+            return
+        self._stream_failures[key] = now
+        settings = await self.store.get()
+        es = settings.general.language == "es"
+        name = (title or "").strip() or (("esa emisora" if es else "that station") if provider == "radio" else ("ese vídeo" if es else "that video"))
+        alt = await self.media.alternative(device_id, provider, uri, title)
+        new = (alt or {}).get("title") or ""
+        if alt:
+            text = (f"{name} no funciona. Te pongo {new} en su lugar." if es else f"{name} isn't working. Playing {new} instead.")
+        else:
+            text = (f"{name} no funciona y no encontré otra opción." if es else f"{name} isn't working and I found nothing else to play.")
+        log.info("stream failed on %s (%s %s): %s", device_id, provider, uri, "trying " + new if alt else "no alternative")
+        msg: dict[str, Any] = {"type": "say", "text": text, "tone": "error"}
+        try:
+            clip = await self.speech.synthesize(text, settings.general.language, settings)
+            msg["audio_url"] = f"/api/assistant/clips/{clip.id}"
+        except Exception as exc:  # noqa: BLE001 - the notice still shows on screen
+            log.warning("TTS for the stream notice failed: %s", exc)
+        await self.hub.to_displays(device_id, msg)
+        if alt:
+            await asyncio.sleep(1.5)  # let the notice start before the next stream does
+            try:
+                await self.media.play_alternative(device_id, provider, alt)
+            except MediaError as exc:
+                log.info("alternative stream on %s failed to start: %s", device_id, exc)
 
     async def tools(self) -> list[dict[str, Any]]:
         """The built-in tools, plus `run_skill` when the user has set up skills."""
@@ -744,6 +877,8 @@ class Assistant:
         settings = await self.store.get()
         now = await localtime.now(settings, self.weather)
         result = await self.skills.run(name, input or "", language, now=now, clock=settings.general.clock_format)
+        if (panel := result.pop("_panel", None)):
+            await self.hub.to_displays(device_id, {"type": "panel", "panel": panel})
         log.info("skill %r on %s -> %s", name, device_id, str(result.get("result"))[:200])
         return result
 
@@ -824,7 +959,7 @@ class Assistant:
         return {"cancelled": len(targets)}
 
     async def _t_show_screen(self, device_id: str, screen: str, language: str = "en") -> dict[str, Any]:
-        sent = await self.hub.to_displays(device_id, {"type": "navigate", "screen": screen})
+        sent = await self.hub.to_displays(device_id, {"type": "navigate", "screen": screen, "by_voice": True})
         if not sent:
             raise MediaError("No display is connected")
         return {"screen": screen}
@@ -944,6 +1079,44 @@ _NOISE = {"", "you", "thank you.", "thanks for watching!", "gracias.", "subtítu
 
 IGNORE = "IGNORE"
 _IGNORED = re.compile(r"^\W*ignore\W*$", re.IGNORECASE)
+
+
+# Saying one of these (and nothing else) ends the conversation: the microphone closes after the
+# goodbye. Words that also answer a question ("ok", "vale", "perfecto") only close when the
+# assistant didn't just ask something.
+_CLOSING_ALWAYS = (
+    "gracias", "muchas gracias", "mil gracias", "no gracias", "te lo agradezco", "para", "parale", "detente", "basta",
+    "callate", "silencio", "ya", "ya esta", "eso es todo", "es todo", "seria todo", "nada mas", "nada", "adios", "chao", "chau",
+    "hasta luego", "hasta manana", "nos vemos", "olvidalo", "dejalo", "no importa", "deja de escuchar", "termina", "terminamos",
+    "thanks", "thank you", "thank you very much", "no thanks", "stop", "stop listening", "that's all", "thats all",
+    "that is all", "nothing else", "never mind", "nevermind", "bye", "goodbye", "see you", "forget it", "be quiet",
+)
+_CLOSING_UNLESS_ASKED = (
+    "ok", "okay", "okey", "vale", "bueno", "bien", "muy bien", "esta bien", "perfecto", "listo", "entendido", "entiendo",
+    "de acuerdo", "genial", "excelente", "chevere", "magnifico", "claro", "si", "dale", "got it", "understood", "great",
+    "perfect", "fine", "alright", "all right", "cool", "good", "sounds good",
+)
+_FILLER = ("senor", "senora", "senorita", "sir", "madam", "por favor", "please", "amigo", "y", "and", "pues", "entonces", "eh", "ah")
+
+
+def _fold(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]+", " ", text)).strip()
+
+
+def is_closing(text: str, name: str = "", asked: bool = False) -> bool:
+    """The user is done talking: thanks, goodbye, "para", "eso es todo"… and nothing else."""
+    words = _fold(text)
+    if not words:
+        return False
+    for n in {_fold(name), "lumi", "nova"} - {""}:
+        words = re.sub(rf"\b(hey |oye |ok )?{re.escape(n)}\b", " ", words)
+    phrases = _CLOSING_ALWAYS + (() if asked else _CLOSING_UNLESS_ASKED)
+    allowed = sorted({*_CLOSING_ALWAYS, *_CLOSING_UNLESS_ASKED, *_FILLER}, key=len, reverse=True)
+    rest = re.sub(r"\b(" + "|".join(re.escape(p) for p in allowed) + r")\b", " ", words)
+    closing = re.search(r"\b(" + "|".join(re.escape(p) for p in sorted(phrases, key=len, reverse=True)) + r")\b", words)
+    return bool(closing) and not rest.strip()
 
 
 def _is_noise(text: str) -> bool:

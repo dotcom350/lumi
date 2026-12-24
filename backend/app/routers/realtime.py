@@ -110,6 +110,9 @@ async def display_ws(ws: WebSocket) -> None:
                 )
 
 
+_background: set[asyncio.Task[Any]] = set()
+
+
 async def _on_display_message(device_id: str, conn: Any, msg: dict[str, Any]) -> None:
     hub = ctx().hub
     kind = msg.get("type")
@@ -117,6 +120,13 @@ async def _on_display_message(device_id: str, conn: Any, msg: dict[str, Any]) ->
         await ws_send(conn, {"type": "pong"})
     elif kind == "player_state" and hub.is_playback_display(device_id, conn):
         await hub.set_browser_state(device_id, msg.get("state"))
+    elif kind == "stream_failed" and hub.is_playback_display(device_id, conn):
+        # The display gave up on a stream: the assistant says so and plays another result.
+        provider, uri = str(msg.get("provider") or ""), str(msg.get("uri") or "")
+        if provider in ("youtube", "radio") and uri:
+            task = asyncio.create_task(ctx().assistant.stream_failed(device_id, provider, uri, str(msg.get("title") or "") or None))
+            _background.add(task)
+            task.add_done_callback(_background.discard)
     elif kind == "claim_playback":
         await hub.claim_playback(device_id, conn)
     elif kind == "assistant_state":
@@ -140,7 +150,7 @@ def log_wake_event(device_id: str, msg: dict[str, Any]) -> None:
     event = str(msg.get("event") or "")[:24]
     if not event:
         return
-    fields = " ".join(f"{k}={str(msg[k])[:80]}" for k in _WAKE_FIELDS if k in msg)
+    fields = " ".join(f"{k}={str(msg[k])[:240 if k == 'reason' else 80]}" for k in _WAKE_FIELDS if k in msg)
     log.info("display wake word %s on %s: %s", event, device_id, fields)
 
 

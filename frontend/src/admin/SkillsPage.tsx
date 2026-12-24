@@ -8,10 +8,23 @@ import { adminApi } from "@/lib/api";
 
 import { Group, Notice, Page, Row } from "./common";
 
+type FieldRole = "" | "subtitle" | "reference" | "text" | "section" | "hidden";
+
 interface SkillField {
   path: string;
   label: string;
+  /** Where it goes on the reading screen ("" = guessed from its name). */
+  role?: FieldRole;
 }
+
+const ROLES: { value: FieldRole; label: string }[] = [
+  { value: "", label: "Auto" },
+  { value: "text", label: "Main text" },
+  { value: "reference", label: "Reference" },
+  { value: "subtitle", label: "Subtitle / date" },
+  { value: "section", label: "Section" },
+  { value: "hidden", label: "Not shown" },
+];
 
 interface Skill {
   id?: string;
@@ -24,6 +37,9 @@ interface Skill {
   fields: SkillField[];
   instructions: string;
   enabled: boolean;
+  /** "reading": the display shows the answer full screen, lit word by word as it is read. */
+  display?: "" | "reading";
+  reading_title?: string;
 }
 
 interface TestResult {
@@ -44,7 +60,7 @@ function humanize(path: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-const EMPTY: Skill = { name: "", description: "", url: "https://", method: "GET", headers: {}, body: "", fields: [], instructions: "", enabled: true };
+const EMPTY: Skill = { name: "", description: "", url: "https://", method: "GET", headers: {}, body: "", fields: [], instructions: "", enabled: true, display: "", reading_title: "" };
 const fieldClass = "h-11 w-full rounded-xl border bg-secondary/60 px-3 text-sm";
 const areaClass = "min-h-[5rem] w-full rounded-xl border bg-secondary/60 px-3 py-2 font-mono text-xs";
 
@@ -117,6 +133,8 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
   const [busy, setBusy] = useState<"" | "test" | "save" | "delete">("");
   const [error, setError] = useState<string | null>(null);
   const set = (patch: Partial<Skill>) => setS((x) => ({ ...x, ...patch }));
+  const reading = s.display === "reading";
+  const cols = reading ? "grid-cols-[1fr_auto_1fr_10rem_2.5rem]" : "grid-cols-[1fr_auto_1fr_2.5rem]";
   const payload = (): Skill => ({ ...s, headers: Object.fromEntries(headers.filter(([k]) => k.trim()).map(([k, v]) => [k.trim(), v])) });
 
   const runTest = async () => {
@@ -180,6 +198,17 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
         <Row label="Enabled">
           <Switch checked={s.enabled} onCheckedChange={(on) => set({ enabled: on })} aria-label="Enabled" />
         </Row>
+        <Row label="On screen" hint="Reading: while the assistant reads the answer, the display shows it full screen — heading, reference, the text lit word by word, sections — and scrolls by itself.">
+          <select className={fieldClass} value={s.display ?? ""} onChange={(e) => set({ display: e.target.value as Skill["display"] })} aria-label="On screen">
+            <option value="">Nothing (voice only)</option>
+            <option value="reading">Reading view</option>
+          </select>
+        </Row>
+        {s.display === "reading" && (
+          <Row label="Heading" hint="Shown at the top, e.g. Texto del día, Noticias. Empty: the skill's name.">
+            <Input value={s.reading_title ?? ""} maxLength={60} placeholder={s.name} onChange={(e) => set({ reading_title: e.target.value })} aria-label="Reading heading" />
+          </Row>
+        )}
       </Group>
 
       <PromptEditor value={s.instructions} fields={s.fields} onChange={(instructions) => set({ instructions })} />
@@ -284,18 +313,23 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
 
       <Group
         title="Fields to read"
-        footer="Left: where the value is in the JSON (code; dots and list positions like data.items.0.title, * for every item). Right: the name the assistant knows it by."
+        footer={
+          reading
+            ? "Left: where the value is in the JSON. Middle: the name the assistant knows it by (a section's name is its label on screen). Right: where it goes on the reading screen; Auto guesses from the name (referencia → reference, comentario → section, título/fecha → subtitle, links → not shown, the first other field → main text)."
+            : "Left: where the value is in the JSON (code; dots and list positions like data.items.0.title, * for every item). Right: the name the assistant knows it by."
+        }
       >
         {s.fields.length > 0 && (
-          <div className="grid grid-cols-[1fr_auto_1fr_2.5rem] items-center gap-2 border-b px-5 pb-2 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          <div className={`grid ${cols} items-center gap-2 border-b px-5 pb-2 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground`}>
             <span>JSON field (code)</span>
             <span />
             <span>Name</span>
+            {reading && <span>On screen</span>}
             <span />
           </div>
         )}
         {s.fields.map((f, i) => (
-          <div key={i} className="grid grid-cols-[1fr_auto_1fr_2.5rem] items-center gap-2 border-b px-5 py-3 last:border-b-0">
+          <div key={i} className={`grid ${cols} items-center gap-2 border-b px-5 py-3 last:border-b-0`}>
             <div className="flex items-center gap-2 rounded-xl border border-dashed bg-black/30 px-3">
               <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{"{ }"}</span>
               <input
@@ -315,6 +349,20 @@ function SkillEditor({ initial, onDone }: { initial: Skill; onDone: () => void }
               onChange={(e) => set({ fields: s.fields.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })}
               aria-label="Field name"
             />
+            {reading && (
+              <select
+                className={fieldClass}
+                value={f.role ?? ""}
+                onChange={(e) => set({ fields: s.fields.map((x, j) => (j === i ? { ...x, role: e.target.value as FieldRole } : x)) })}
+                aria-label="Where it goes on screen"
+              >
+                {ROLES.map((r) => (
+                  <option key={r.value} value={r.value}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            )}
             <Button variant="ghost" size="icon" onClick={() => set({ fields: s.fields.filter((_, j) => j !== i) })} aria-label="Remove field">
               <X className="h-4 w-4" />
             </Button>

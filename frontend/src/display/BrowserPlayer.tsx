@@ -510,7 +510,12 @@ export function BrowserPlayer({ send }: { send: (msg: unknown) => void }) {
       r.active = false;
       setGaveUp(true);
       pushState();
-      notify(c.provider === "radio" ? "This station isn't responding" : "Playback stopped: the stream isn't responding", "error");
+      // YouTube and radio: the server says it isn't working and puts on another result.
+      if ((c.provider === "youtube" || c.provider === "radio") && ownerRef.current) {
+        send({ type: "stream_failed", provider: c.provider, uri: c.uri, title: c.meta?.title ?? "" });
+      } else {
+        notify(c.provider === "radio" ? "This station isn't responding" : "Playback stopped: the stream isn't responding", "error");
+      }
       return;
     }
     r.active = true;

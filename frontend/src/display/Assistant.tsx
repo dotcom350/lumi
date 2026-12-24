@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Glass, GlassButton } from "@/components/glass/Glass";
 import { api, authedUrl } from "@/lib/api";
 import { t } from "@/lib/i18n";
-import { mediaPlaying, useDisplay } from "@/lib/store";
+import { mediaPlaying, panelGivesWayTo, useDisplay } from "@/lib/store";
 import type { AssistantPhase, Lang } from "@/lib/types";
 
 import { runLive } from "./live";
@@ -18,6 +18,7 @@ const ACTIVE: AssistantPhase[] = ["listening", "processing", "speaking", "respon
 export function AssistantOverlay({ lang }: { lang: Lang }) {
   const assistant = useDisplay((s) => s.assistant);
   const levels = useDisplay((s) => s.levels);
+  const panel = useDisplay((s) => s.panel);
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -40,7 +41,7 @@ export function AssistantOverlay({ lang }: { lang: Lang }) {
 
   return (
     <AnimatePresence>
-      {visible && assistant.state !== "error" && (
+      {visible && assistant.state !== "error" && !panel && (
         <motion.div
           className="pointer-events-none fixed inset-x-0 bottom-0 z-[66] flex flex-col items-center gap-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
           initial={{ opacity: 0, y: 40 }}
@@ -334,6 +335,8 @@ interface Reply {
   reply?: string | null;
   audio_url?: string;
   expects_reply?: boolean;
+  /** "Gracias", "para", "eso es todo": the conversation is over after this reply. */
+  end?: boolean;
   actions?: { tool: string; args?: Record<string, unknown>; result?: { ok?: boolean } }[];
 }
 
@@ -364,7 +367,12 @@ async function runCommand(deviceId: string, send: (msg: unknown) => void, opts: 
     if (useDisplay.getState().settings?.voice.conversation_mode !== "classic") {
       send({ type: "assistant_state", state: "listening", ...(opts.wakeWord ? { wake_word: opts.wakeWord } : {}) });
       if (opts.chime && opts.wakeWord) voiceListener.chime();
-      const live = await runLive({ prerollMs: opts.prerollMs ?? (opts.wakeWord ? 160 : 0), text: opts.text, register: (h) => (activeCommand = h) });
+      const live = await runLive({
+        prerollMs: opts.prerollMs ?? (opts.wakeWord ? 160 : 0),
+        text: opts.text,
+        register: (h) => (activeCommand = h),
+        onFail: (reason) => send({ type: "wake", event: "live_fallback", reason }),
+      });
       activeCommand = null;
       if (live) return;
       opts = { ...opts, chime: false }; // already chimed
@@ -396,10 +404,12 @@ async function runCommand(deviceId: string, send: (msg: unknown) => void, opts: 
       form.append("file", wav, "speech.wav");
       if (!first) form.append("follow_up", "true");
       const reply = await api.post<Reply>(`/api/assistant/${deviceId}/utterance`, form);
+      reply?.actions?.forEach((a) => panelGivesWayTo(a.tool));
       if (reply?.audio_url) {
         set({ talk: "speaking" });
-        await playReply(reply.audio_url, send, (v) => setLevel("assistant", v));
+        await playReply(reply.audio_url, send, (v) => setLevel("assistant", v), reply.reply ?? "");
       }
+      if (reply?.end) break;
       const followUp = useDisplay.getState().settings?.voice.follow_up !== false && voiceListener.live;
       // No reply: noise, or words that weren't for Lumi (a video, people talking). End quietly.
       if (!reply?.reply || !followUp) break;
@@ -481,11 +491,22 @@ async function recordUtterance(
   return api.post<{ audio_url?: string }>(`/api/assistant/${deviceId}/utterance`, form);
 }
 
-async function playReply(path: string, send: (msg: unknown) => void, onLevel: (v: number) => void) {
+/** The first part of `text`, in proportion to how much of its audio has played (captions, word lighting). */
+export function spokenPart(text: string, fraction: number): string {
+  const words = text.split(/\s+/).filter(Boolean);
+  return words.slice(0, Math.round(words.length * Math.max(0, Math.min(1, fraction)))).join(" ");
+}
+
+async function playReply(path: string, send: (msg: unknown) => void, onLevel: (v: number) => void, text = "") {
   send({ type: "assistant_state", state: "speaking" });
+  const { set } = useDisplay.getState();
+  const turn = useDisplay.getState().speech.turn + 1;
+  const progress = (fraction: number, paused: boolean) =>
+    set({ speech: { text: spokenPart(text, fraction), turn, progress: fraction, paused } });
+  progress(0, false);
   // Through the always-on microphone's audio context when there is one: it needs no tap.
   try {
-    if (await voiceListener.playClip(authedUrl(path), onLevel)) return;
+    if (await voiceListener.playClip(authedUrl(path), onLevel, progress, (ctl) => set({ speechCtl: ctl }))) return;
   } catch {
     /* fall back to an <audio> element */
   }
@@ -502,7 +523,18 @@ async function playReply(path: string, send: (msg: unknown) => void, onLevel: (v
     let sum = 0;
     for (const s of buf) sum += s * s;
     onLevel(Math.max(0, Math.min(1, (20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-9) + 60) / 60)));
+    if (audio.duration) progress(audio.currentTime / audio.duration, audio.paused && !audio.ended);
   }, 60);
+  set({
+    speechCtl: {
+      pause: () => audio.pause(),
+      resume: () => void audio.play().catch(() => undefined),
+      stop: () => {
+        audio.pause();
+        audio.dispatchEvent(new Event("ended"));
+      },
+    },
+  });
   try {
     await audio.play();
     await new Promise<void>((resolve) => {
@@ -517,6 +549,8 @@ async function playReply(path: string, send: (msg: unknown) => void, onLevel: (v
   } finally {
     clearInterval(timer);
     onLevel(0);
+    progress(1, false);
+    set({ speechCtl: null });
     await ctx.close().catch(() => undefined);
   }
 }

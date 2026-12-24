@@ -250,6 +250,24 @@ export class VoiceListener {
   }
 
   /** The running audio context, for streamed playback (null when the microphone isn't open). */
+  /** The running audio context, resuming it first if the browser paused it (iOS does, e.g. after a reload). */
+  async resume(): Promise<AudioContext | null> {
+    const ctx = this.ctx;
+    if (ctx && ctx.state !== "running" && ctx.state !== "closed") {
+      try {
+        await Promise.race([ctx.resume(), sleep(700)]);
+      } catch {
+        /* needs a gesture */
+      }
+    }
+    return this.audioContext;
+  }
+
+  /** Why there is no running audio context (for diagnostics). */
+  get audioState(): string {
+    return this.ctx ? this.ctx.state : "none";
+  }
+
   get audioContext(): AudioContext | null {
     return this.ctx && this.ctx.state === "running" ? this.ctx : null;
   }
@@ -259,36 +277,94 @@ export class VoiceListener {
    * tap ("The request is not allowed by the user agent…"), but a context unlocked once keeps
    * playing, so replies to the wake word are heard. Returns false when the context isn't running.
    */
-  async playClip(url: string, onLevel?: (v: number) => void): Promise<boolean> {
+  async playClip(
+    url: string,
+    onLevel?: (v: number) => void,
+    onProgress?: (fraction: number, paused: boolean) => void,
+    onControl?: (ctl: { pause: () => void; resume: () => void; stop: () => void } | null) => void,
+  ): Promise<boolean> {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== "running") return false;
     const resp = await fetch(url);
     if (!resp.ok) throw new Error(`Reply audio unavailable (HTTP ${resp.status})`);
     const buffer = await ctx.decodeAudioData(await resp.arrayBuffer());
     if (this.ctx !== ctx || ctx.state !== "running") return false;
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
-    src.connect(analyser).connect(ctx.destination);
+    analyser.connect(ctx.destination);
     const data = new Float32Array(analyser.fftSize);
+    let src: AudioBufferSourceNode | null = null;
+    let startedAt = 0; // context time at which offset 0 would have played
+    let offset = 0; // seconds heard when paused
+    let paused = false;
+    let finish = () => {};
+    const done = new Promise<void>((resolve) => (finish = resolve));
+    // A context interrupted mid-reply (call, Siri) never fires "ended": give up a little after the end.
+    let guard = 0;
+    const arm = (left: number) => {
+      clearTimeout(guard);
+      guard = window.setTimeout(finish, left * 1000 + 1500);
+    };
+    const play = (from: number) => {
+      src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(analyser);
+      src.onended = () => !paused && finish();
+      startedAt = ctx.currentTime - from;
+      src.start(0, from);
+      arm(buffer.duration - from);
+    };
+    const halt = () => {
+      if (!src) return;
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {
+        /* not started */
+      }
+      src.disconnect();
+      src = null;
+    };
+    const position = () => (paused ? offset : Math.min(buffer.duration, ctx.currentTime - startedAt));
     const timer = window.setInterval(() => {
+      if (paused) return onLevel?.(0);
       analyser.getFloatTimeDomainData(data);
       let sum = 0;
       for (const v of data) sum += v * v;
       onLevel?.(Math.max(0, Math.min(1, (20 * Math.log10(Math.sqrt(sum / data.length) + 1e-9) + 60) / 60)));
+      onProgress?.(position() / buffer.duration, false);
     }, 60);
+    onControl?.({
+      pause: () => {
+        if (paused) return;
+        offset = position();
+        paused = true;
+        clearTimeout(guard);
+        halt();
+        onProgress?.(offset / buffer.duration, true);
+      },
+      resume: () => {
+        if (!paused) return;
+        paused = false;
+        play(offset);
+      },
+      stop: () => {
+        paused = false;
+        halt();
+        finish();
+      },
+    });
     try {
-      await new Promise<void>((resolve) => {
-        src.onended = () => resolve();
-        // A context interrupted mid-reply (call, Siri) never fires "ended".
-        window.setTimeout(resolve, buffer.duration * 1000 + 1500);
-        src.start();
-      });
+      play(0);
+      await done;
     } finally {
       clearInterval(timer);
+      clearTimeout(guard);
+      halt();
+      analyser.disconnect();
       onLevel?.(0);
-      src.disconnect();
+      onProgress?.(1, false);
+      onControl?.(null);
     }
     return true;
   }

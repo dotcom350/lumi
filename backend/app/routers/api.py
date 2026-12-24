@@ -62,6 +62,21 @@ async def weather(_: Principal = Depends(require_device_or_admin)) -> dict[str, 
     return {**data, "location": s.weather_location_name}
 
 
+@router.get("/market")
+async def market(asset: str, quote: str | None = None, range: str | None = None, compare: str | None = None,  # noqa: A002
+                 focus: str | None = None, market: str | None = None,
+                 _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """Market View data for a tap on the display (another range, say); the assistant sends the same by voice."""
+    from ..services.markets import MarketError
+
+    c = ctx()
+    lang = (await c.store.get()).general.language
+    try:
+        return await c.assistant.markets.panel(asset, quote, range, compare, focus, market, lang="es" if lang == "es" else "en")
+    except MarketError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @router.get("/events")
 async def events(_: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
     url = (await ctx().store.get()).general.calendar_ics_url

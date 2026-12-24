@@ -268,3 +268,13 @@
   border-radius: 999px;
   background: white;
 }
+
+/* Reading view: each word eases between pending (blurred), being read (lit) and read (faded). */
+.reading-word {
+  transition: opacity 0.55s ease, filter 0.7s ease, color 0.5s ease, text-shadow 0.6s ease;
+  will-change: opacity, filter;
+}
+.lite .reading-word {
+  transition: opacity 0.4s ease, color 0.4s ease;
+  will-change: auto;
+}

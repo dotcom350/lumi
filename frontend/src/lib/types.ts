@@ -292,3 +292,58 @@ export interface KioskSettings {
   default_device_id: string | null;
   unlock_pin_set: boolean;
 }
+
+/** Full-screen reading of a skill ("reading" display mode): lit word by word as the assistant reads it. */
+export interface ReadingPanel {
+  kind: "reading";
+  id: string;
+  title: string;
+  subtitle: string;
+  reference: string;
+  text: string;
+  sections: { label: string; text: string }[];
+}
+
+export type Point = [number, number]; // [ms, value]
+
+/** Market View: a price with its chart, by voice ("¿cómo está Bitcoin?") or a tap on a range. */
+export interface MarketPanel {
+  kind: "market";
+  id: string;
+  key: string;
+  market: "crypto" | "cuba" | "forex";
+  code: string;
+  quote: string;
+  name: string;
+  pair: string;
+  symbol: string;
+  price: number;
+  change_abs: number | null;
+  change_pct: number | null;
+  range: string;
+  ranges: string[];
+  series: Point[];
+  yesterday: { t: number; v: number } | null;
+  stats: { label: string; value: number | string; format: "price" | "compact" | "text" }[];
+  source: string;
+  source_label?: string | null;
+  updated?: string | null;
+  trend: { direction?: "up" | "down" | "flat"; change_pct?: number; volatility_pct?: number };
+  highlights: { t: number; v: number; label: string }[];
+  focus: "" | "yesterday" | "trend";
+  lang: Lang;
+  query: { asset: string; quote?: string | null; compare?: string | null; market?: string | null };
+  compare?: {
+    code: string;
+    name: string;
+    pair: string;
+    price: number;
+    change_pct: number | null;
+    series: Point[];
+    same_scale: boolean;
+    yesterday: { t: number; v: number } | null;
+  };
+  banks?: Record<string, { compra: number; venta: number }>;
+}
+
+export type Panel = ReadingPanel | MarketPanel;

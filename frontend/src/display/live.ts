@@ -9,7 +9,7 @@
  */
 import { tokens } from "@/lib/api";
 import { wsUrl } from "@/lib/socket";
-import { mediaPlaying, useDisplay } from "@/lib/store";
+import { mediaPlaying, panelGivesWayTo, useDisplay } from "@/lib/store";
 
 import { voiceListener } from "./wake/listener";
 import { noiseFloor } from "./wake/pcm";
@@ -41,10 +41,19 @@ export interface LiveHandle {
  * so the caller can fall back to the classic assistant; `true` once it has ended.
  * `text`: a request already understood (said together with the wake name), asked at once.
  */
-export async function runLive(opts: { prerollMs?: number; text?: string; register: (h: LiveHandle | null) => void }): Promise<boolean> {
-  const ctx = voiceListener.audioContext;
+export async function runLive(opts: {
+  prerollMs?: number;
+  text?: string;
+  register: (h: LiveHandle | null) => void;
+  /** Why it couldn't start (sent to the server log). */
+  onFail?: (reason: string) => void;
+}): Promise<boolean> {
+  const ctx = await voiceListener.resume();
   const token = tokens.display();
-  if (!ctx || !token) return false;
+  if (!ctx || !token) {
+    opts.onFail?.(!token ? "no token" : `audio ${voiceListener.audioState}`);
+    return false;
+  }
   const { set } = useDisplay.getState();
   const setLevel = (key: "mic" | "assistant", value: number) => set({ levels: { ...useDisplay.getState().levels, [key]: value } });
 
@@ -68,7 +77,7 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
   // Microphone first: what you say while the session opens is buffered, then sent.
   const stopMic = voiceListener.tap((pcm, lvl) => {
     micLevel = lvl;
-    const playing = !!player?.playing;
+    const playing = !!player?.playing && !player.isPaused; // paused: you can talk freely
     const floor = quiet.length > 5 ? noiseFloor(quiet) : 0.25;
     if (!playing && lvl > floor + (talking ? 0.07 : 0.12)) {
       lastVoice = performance.now();
@@ -104,29 +113,43 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
     else if (!ready) queued.push(bytes);
   }, opts.prerollMs ?? 0);
 
-  const ws = new WebSocket(wsUrl("/ws/assistant/live", token));
-  sock = ws;
-  ws.binaryType = "arraybuffer";
   let rate = 24000;
-  const opened = await new Promise<boolean>((resolve) => {
-    const timer = window.setTimeout(() => resolve(false), CONNECT_MS);
-    ws.onmessage = (e) => {
-      if (typeof e.data !== "string") return;
-      const msg = JSON.parse(e.data) as ServerMsg;
-      clearTimeout(timer);
-      if (msg.type === "ready") rate = msg.rate || rate;
-      resolve(msg.type === "ready");
-    };
-    ws.onclose = ws.onerror = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-  });
-  if (!opened) {
+  let why = "";
+  // One retry: a socket that fails at once (a network blip, a stale connection) usually works next time.
+  const connect = (): Promise<WebSocket | null> => {
+    const started = performance.now();
+    const w = new WebSocket(wsUrl("/ws/assistant/live", token));
+    w.binaryType = "arraybuffer";
+    return new Promise((resolve) => {
+      const done = (ok: boolean, reason: string) => {
+        clearTimeout(timer);
+        if (!ok) why = `${reason} after ${Math.round(performance.now() - started)} ms (state ${w.readyState}, ctx ${ctx.sampleRate} Hz)`;
+        resolve(ok ? w : null);
+      };
+      const timer = window.setTimeout(() => done(false, w.readyState === WebSocket.OPEN ? "no ready" : "connect timeout"), CONNECT_MS);
+      w.onmessage = (e) => {
+        if (typeof e.data !== "string") return;
+        const msg = JSON.parse(e.data) as ServerMsg;
+        if (msg.type === "ready") rate = msg.rate || rate;
+        done(msg.type === "ready", `server said ${msg.type}${"message" in msg ? `: ${String((msg as { message?: string }).message)}` : ""}`);
+      };
+      w.onerror = () => done(false, "socket error");
+      w.onclose = (e) => done(false, `closed ${e.code}${e.reason ? ` ${e.reason}` : ""}`);
+    });
+  };
+  let conn = await connect();
+  if (!conn) {
+    const first = why;
+    conn = await connect();
+    if (!conn) why = `${first}; retry: ${why}`;
+  }
+  sock = conn;
+  if (!conn) {
+    opts.onFail?.(why);
     stopMic();
-    ws.close();
     return false;
   }
+  const ws = conn;
   // Said together with the name ("Lumi, pon música"): already understood, ask it right away.
   if (opts.text) ws.send(JSON.stringify({ type: "text", text: opts.text }));
   else queued.forEach((b) => ws.send(b));
@@ -146,9 +169,37 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
   let finish!: () => void;
   const over = new Promise<void>((r) => (finish = r));
 
+  // Captions and word lighting follow the voice, not the (faster) arrival of its text: each piece of
+  // text is pinned to how much audio had arrived with it, and shown once that much has been heard.
+  let marks: { at: number; text: string }[] = [];
+  let shown = "";
+  const speak = (text: string, newTurn = false) => {
+    const sp = useDisplay.getState().speech;
+    if (!newTurn && text === sp.text && sp.paused === out.isPaused) return;
+    set({ speech: { text, turn: sp.turn + (newTurn ? 1 : 0), progress: null, paused: out.isPaused } });
+  };
+  set({
+    speechCtl: {
+      pause: () => {
+        out.pause();
+        speak(shown);
+      },
+      resume: () => {
+        out.resume();
+        speak(shown);
+      },
+      stop: () => {
+        out.flush();
+        echoUntil = 0;
+        speak(shown);
+      },
+    },
+  });
+
   const end = () => {
     if (ended) return;
     ended = true;
+    set({ speechCtl: null, speech: { ...useDisplay.getState().speech, paused: false } });
     clearInterval(tick);
     stopMic();
     out.close();
@@ -178,6 +229,16 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
   // One clock for the meters, "thinking" and the end of the conversation.
   const tick = window.setInterval(() => {
     const now = performance.now();
+    if (marks.length) {
+      const heardUpTo = out.playedSeconds + 0.12;
+      let text = shown;
+      for (const m of marks) if (m.at <= heardUpTo) text = m.text;
+      if (!out.playing) text = marks[marks.length - 1].text;
+      if (text !== shown) {
+        shown = text;
+        speak(text);
+      }
+    }
     setLevel("mic", out.playing ? 0 : micLevel);
     setLevel("assistant", out.level());
     if (talking && now - lastVoice > THINKING_AFTER_MS) {
@@ -208,10 +269,16 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
     switch (msg.type) {
       case "heard":
         replyText = "";
+        if (marks.length) {
+          marks = []; // a new exchange: its reply starts from the first word
+          shown = "";
+        }
         expectAnswer();
         break;
       case "said":
         replyText = msg.text;
+        if (!marks.length) speak("", true);
+        marks.push({ at: out.pushedSeconds, text: msg.text });
         answeringSince = performance.now();
         break;
       case "interrupted":
@@ -220,6 +287,7 @@ export async function runLive(opts: { prerollMs?: number; text?: string; registe
         set({ talk: "listening" });
         break;
       case "action":
+        panelGivesWayTo(msg.tool);
         answeringSince = performance.now();
         if (msg.ok !== false && PLAY_TOOLS.has(msg.tool)) startedMedia = true;
         break;

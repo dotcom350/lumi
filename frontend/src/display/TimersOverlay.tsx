@@ -7,6 +7,7 @@ import { useDisplay } from "@/lib/store";
 import { useNow } from "@/lib/time";
 import type { Lang, Timer } from "@/lib/types";
 
+import { Backdrop } from "./panels/Backdrop";
 import { voiceListener } from "./wake/listener";
 
 const SHOW_ADDED_MS = 4000;
@@ -167,14 +168,15 @@ function FullScreen({ timers, now, lang, h24, onClose }: { timers: Timer[]; now:
 
   return (
     <motion.div
-      className="fixed inset-0 z-[65] flex flex-col bg-black text-white"
+      className="fixed inset-0 z-[65] flex flex-col text-white"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       role="dialog"
       aria-label={es(lang) ? "Temporizadores" : "Timers"}
     >
-      <div className="flex items-center justify-between px-[max(1.5rem,env(safe-area-inset-left))] pt-[max(1.25rem,env(safe-area-inset-top))]">
+      <Backdrop dim={0.5} />
+      <div className="relative flex items-center justify-between px-[max(1.5rem,env(safe-area-inset-left))] pt-[max(1.25rem,env(safe-area-inset-top))]">
         <span className="flex items-center gap-3 text-[clamp(1.25rem,3.5vmin,2rem)] text-white/80">
           <Kind t={main} className="h-[1.2em] w-[1.2em]" />
           {kindName(main, lang)}
@@ -190,7 +192,7 @@ function FullScreen({ timers, now, lang, h24, onClose }: { timers: Timer[]; now:
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col items-center justify-center gap-6 px-6">
+      <div className="relative flex flex-1 flex-col items-center justify-center gap-6 px-6">
         <BigNumber t={main} now={now} lang={lang} h24={h24} size="text-[clamp(7rem,32vmin,26rem)]" />
         {progress != null ? (
           <div className="h-3 w-[min(80vw,60rem)] overflow-hidden rounded-full bg-white/15">
@@ -202,7 +204,7 @@ function FullScreen({ timers, now, lang, h24, onClose }: { timers: Timer[]; now:
       </div>
 
       {rest.length > 0 ? (
-        <div className="flex flex-wrap justify-center gap-3 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+        <div className="relative flex flex-wrap justify-center gap-3 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
           {rest.slice(0, 4).map((t) => (
             <div key={t.id} className="flex items-center gap-3 rounded-2xl border border-white/15 bg-white/5 py-3 pl-4 pr-2">
               <Kind t={t} className="h-6 w-6" />
@@ -215,7 +217,7 @@ function FullScreen({ timers, now, lang, h24, onClose }: { timers: Timer[]; now:
           ))}
         </div>
       ) : (
-        <p className="flex items-center justify-center gap-2 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-base text-white/45">
+        <p className="relative flex items-center justify-center gap-2 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-base text-white/45">
           <Maximize2 className="h-4 w-4" /> {es(lang) ? "Di «cierra el temporizador» o toca la X" : "Say “close the timer” or tap X"}
         </p>
       )}
@@ -274,7 +276,7 @@ function Ringing({ timer, lang, h24 }: { timer: Timer; lang: Lang; h24: boolean 
 
   return (
     <motion.div
-      className="fixed inset-0 z-[70] grid place-items-center bg-black/90 backdrop-blur-md"
+      className="fixed inset-0 z-[70] grid place-items-center"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -282,7 +284,8 @@ function Ringing({ timer, lang, h24 }: { timer: Timer; lang: Lang; h24: boolean 
       aria-label={alarm ? "Alarm" : "Timer"}
       onClick={stop}
     >
-      <div className="flex flex-col items-center gap-8 text-center text-white" onClick={(e) => e.stopPropagation()}>
+      <Backdrop dim={0.6} />
+      <div className="relative flex flex-col items-center gap-8 text-center text-white" onClick={(e) => e.stopPropagation()}>
         <motion.div
           className={`grid h-36 w-36 place-items-center rounded-full ${alarm ? "bg-amber-400/25 text-amber-200" : "bg-sky-400/25 text-sky-200"}`}
           animate={{ scale: [1, 1.12, 1] }}

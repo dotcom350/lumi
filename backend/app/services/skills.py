@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from typing import Literal
 import re
 import time
 import uuid
@@ -37,9 +38,14 @@ MAX_BYTES = 1_000_000
 RAW_LIMIT = 3000  # chars of unmapped JSON given to the assistant
 
 
+FieldRole = Literal["", "subtitle", "reference", "text", "section", "hidden"]
+
+
 class SkillField(BaseModel):
     path: str = Field(min_length=1, max_length=200)
     label: str = Field("", max_length=60)
+    # Where the field goes on the reading screen ("" = guessed from its name).
+    role: FieldRole = ""
 
 
 class SkillIn(BaseModel):
@@ -54,6 +60,9 @@ class SkillIn(BaseModel):
     # precedence over the assistant's usual style (brevity, tone) whenever the skill runs.
     instructions: str = Field("", max_length=4000)
     enabled: bool = True
+    # "reading": while the assistant reads the answer, the display shows it full screen, word by word.
+    display: Literal["", "reading"] = ""
+    reading_title: str = Field("", max_length=60)  # the heading on that screen, e.g. "Texto del día"
 
 
 class SkillError(RuntimeError):
@@ -183,6 +192,75 @@ def _content_language(result: Any, prompt: str = "") -> str:
     return "Spanish" if _guess_language(text, "") == "es" else "English" if _guess_language(text, "") == "en" else ""
 
 
+_GUESS: list[tuple[str, str]] = [
+    ("hidden", r"url|link|enlace|fuente|source|^id$|_id$|actualiz|updated|success|status|code"),
+    ("reference", r"refer|cita|vers[ií]culo|verse|cap[ií]tulo"),
+    ("subtitle", r"t[ií]tulo|title|fecha|date|d[ií]a|headline|encabezado"),
+    ("section", r"coment|comment|nota|note|reflex|explica|resumen|summary|detalle|detail|descrip"),
+]
+
+
+def _guess_role(f: SkillField) -> str:
+    name = f"{f.label} {f.path}".lower()
+    for role, pattern in _GUESS:
+        if re.search(pattern, name):
+            return role
+    return ""
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return "\n\n".join(t for t in (_as_text(v) for v in value) if t)
+    if isinstance(value, dict):
+        return "\n".join(f"{k}: {_as_text(v)}" for k, v in value.items())
+    return str(value).strip()
+
+
+def _nice_label(label: str) -> str:
+    label = re.sub(r"[_\-.]+", " ", label).strip()
+    return label[:1].upper() + label[1:]
+
+
+def reading_panel(skill: SkillIn, data: Any, now: dt.datetime, lang: str) -> dict[str, Any] | None:
+    """What the reading screen shows: heading, subtitle (or today's date), reference, the main text and
+    labelled sections, each from the fields mapped to them (or guessed from the field names)."""
+    from . import localtime
+
+    panel: dict[str, Any] = {"kind": "reading", "id": uuid.uuid4().hex[:10], "title": skill.reading_title.strip() or skill.name,
+                             "subtitle": "", "reference": "", "text": "", "sections": []}
+    if isinstance(data, str) or not skill.fields:
+        panel["text"] = _as_text(data)[:6000]
+    else:
+        rest: list[tuple[SkillField, str]] = []
+        for f in skill.fields:
+            value = _as_text(get_path(data, f.path))
+            if not value:
+                continue
+            role = f.role or _guess_role(f)
+            if role == "hidden":
+                continue
+            if role in ("subtitle", "reference", "text") and not panel[role]:
+                panel[role] = value
+            elif role == "section":
+                panel["sections"].append({"label": _nice_label(f.label or f.path), "text": value})
+            else:
+                rest.append((f, value))
+        for f, value in rest:  # the first unassigned field is the main text, the others are sections
+            if not panel["text"]:
+                panel["text"] = value
+            else:
+                panel["sections"].append({"label": _nice_label(f.label or f.path), "text": value})
+        if not panel["text"] and panel["sections"]:
+            panel["text"] = panel["sections"].pop(0)["text"]
+    if not panel["text"]:
+        return None
+    if not panel["subtitle"]:
+        panel["subtitle"] = localtime.date_text(now, "es" if lang == "es" else "en")
+    return panel
+
+
 class SkillStore:
     def __init__(self, db: Database, vault: Vault) -> None:
         self.db = db
@@ -265,6 +343,10 @@ class SkillStore:
                                 "Spanish pronunciation; English text in English), never translated. Unless the skill prompt "
                                 "says otherwise, the usual rule to answer briefly does NOT apply: read every field completely, in "
                                 "order, word for word, and expand abbreviations as they are read aloud.")
+        if skill.display == "reading" and (panel := reading_panel(skill, data, now, "en" if lang == "English" else "es")):
+            out["_panel"] = panel
+            out["on_screen"] = ("The display shows this text full screen and lights up each word as you say it: read it in "
+                                "order, word for word, without skipping ahead or going back.")
         if skill.instructions:
             out["skill_prompt"] = skill.instructions
             out["priority"] = ("Follow skill_prompt exactly for this answer: it was written by the user for this skill and takes "

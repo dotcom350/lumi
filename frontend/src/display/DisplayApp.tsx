@@ -2,7 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { LiquidFilter } from "@/components/glass/Glass";
-import { api, tokens } from "@/lib/api";
+import { api, authedUrl, tokens } from "@/lib/api";
 import { applyAppearance, isLowPowerDevice, isNight, supportsRefraction } from "@/lib/appearance";
 import { t } from "@/lib/i18n";
 import { RealtimeSocket, wsUrl } from "@/lib/socket";
@@ -20,11 +20,13 @@ import { nowPlaying, useMediaControl } from "./media";
 import { MusicPlayer } from "./MusicPlayer";
 import { Pairing } from "./Pairing";
 import { SearchScreen } from "./Search";
+import { MarketView } from "./panels/MarketView";
+import { ReadingView } from "./panels/ReadingView";
 import { TimersOverlay } from "./TimersOverlay";
+import { voiceListener } from "./wake/listener";
 import { WeatherScreen } from "./WeatherScreen";
 
 export function DisplayApp() {
-  useAutoUpdate();
   const [token, setToken] = useState(() => {
     const fromUrl = new URLSearchParams(location.search).get("token");
     if (fromUrl) {
@@ -33,11 +35,14 @@ export function DisplayApp() {
     }
     return tokens.display();
   });
+  // Stable: the realtime socket reconnects whenever this changes.
+  const onUnauthorized = useCallback(() => (tokens.setDisplay(null), setToken(null)), []);
   if (!token) return <Pairing onPaired={() => setToken(tokens.display())} />;
-  return <Display onUnauthorized={() => (tokens.setDisplay(null), setToken(null))} />;
+  return <Display onUnauthorized={onUnauthorized} />;
 }
 
 function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
+  useAutoUpdate();
   const s = useDisplay();
   const socket = useRef<RealtimeSocket | null>(null);
   const reducedMotion = !!useReducedMotion();
@@ -99,9 +104,32 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
           case "mic":
             set({ micMuted: !!msg.muted });
             break;
-          case "navigate":
+          case "navigate": {
+            const st = useDisplay.getState();
+            // Asked by voice ("¿cómo está el clima?"): go back to this screen once the conversation is over.
+            if (msg.by_voice && msg.screen === "weather" && st.screen !== "weather") set({ returnTo: st.screen });
+            else if (msg.screen !== "weather") set({ returnTo: null });
+            if (msg.screen === "home") set({ panel: null });
             if (msg.screen === "timers") set({ timerFull: true, sleeping: false });
             else navigate(msg.screen === "music" ? "auto" : msg.screen);
+            break;
+          }
+          case "video_full":
+            set({ videoFull: !!msg.full, sleeping: false, ...(msg.full ? { panel: null } : {}) });
+            break;
+          case "say":
+            // A notice from the server ("that station isn't working, playing … instead"): shown and said.
+            useDisplay.getState().notify(msg.text, msg.tone === "error" ? "error" : "info");
+            if (msg.audio_url) {
+              const url = authedUrl(msg.audio_url);
+              void voiceListener
+                .playClip(url)
+                .then((ok) => (ok ? undefined : new Audio(url).play()))
+                .catch(() => undefined);
+            }
+            break;
+          case "panel":
+            set({ panel: msg.panel, sleeping: false });
             break;
           case "display":
             set({ sleeping: !!msg.sleep });
@@ -172,6 +200,35 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
     };
   }, [timeout]);
 
+  // ---------------------------------------------------------------- after a conversation
+  // A panel (reading, Market View) and a screen opened by voice (weather) stay while the
+  // conversation goes on, then close by themselves a little after it ends.
+  const busy = s.talk !== "off" || ["listening", "processing", "speaking"].includes(s.assistant.state) || s.speechCtl !== null;
+  const panelId = s.panel?.id;
+  const panelKind = s.panel?.kind;
+  useEffect(() => {
+    if (!panelId || busy) return;
+    const id = window.setTimeout(() => useDisplay.getState().set({ panel: null }), panelKind === "reading" ? 25_000 : 18_000);
+    return () => clearTimeout(id);
+  }, [panelId, panelKind, busy]);
+  const returnTo = s.returnTo;
+  useEffect(() => {
+    if (!returnTo || busy) return;
+    const id = window.setTimeout(() => {
+      const st = useDisplay.getState();
+      if (st.screen === "weather") st.navigate(returnTo);
+      st.set({ returnTo: null });
+    }, 6000);
+    return () => clearTimeout(id);
+  }, [returnTo, busy]);
+  // Touching the screen means you are looking at it yourself: no automatic going back.
+  useEffect(() => {
+    if (!returnTo) return;
+    const cancel = () => useDisplay.getState().set({ returnTo: null });
+    window.addEventListener("pointerdown", cancel, { once: true });
+    return () => window.removeEventListener("pointerdown", cancel);
+  }, [returnTo]);
+
   // ---------------------------------------------------------------- keyboard / remote
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -189,7 +246,8 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
         case "Escape":
         case "BrowserBack":
         case "GoBack":
-          if (st.videoFull) st.set({ videoFull: false });
+          if (st.panel) st.set({ panel: null });
+          else if (st.videoFull) st.set({ videoFull: false });
           else st.navigate(st.screen === "auto" ? "home" : "auto");
           break;
         case "MediaPlayPause":
@@ -289,7 +347,14 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
         </motion.div>
       )}
 
-      <TimersOverlay lang={lang} corner={view !== "ambient"} />
+      <AnimatePresence>
+        {s.panel?.kind === "reading" && <ReadingView key="reading" panel={s.panel} onClose={() => s.set({ panel: null })} />}
+        {s.panel?.kind === "market" && (
+          <MarketView key="market" panel={s.panel} onClose={() => s.set({ panel: null })} onChange={(panel) => s.set({ panel })} />
+        )}
+      </AnimatePresence>
+
+      <TimersOverlay lang={lang} corner={view !== "ambient" && !s.panel} />
       <WakeWord lang={lang} send={send} />
       <AssistantOverlay lang={lang} />
       <Toast />
@@ -331,7 +396,7 @@ function Toast() {
         <motion.div
           key={toast.id}
           role={toast.tone === "error" ? "alert" : "status"}
-          className="glass-pill fixed left-1/2 top-[max(1rem,env(safe-area-inset-top))] z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 px-5 py-2.5 text-sm font-medium text-white"
+          className="glass-pill fixed left-1/2 top-[max(1rem,env(safe-area-inset-top))] z-[58] max-w-[calc(100vw-2rem)] -translate-x-1/2 px-5 py-2.5 text-sm font-medium text-white"
           initial={{ opacity: 0, y: -16, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -16 }}

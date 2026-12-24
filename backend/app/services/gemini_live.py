@@ -25,6 +25,7 @@ import websockets
 from fastapi import WebSocket, WebSocketDisconnect
 
 from . import gemini
+from .assistant import is_closing
 
 log = logging.getLogger("lumi.live")
 
@@ -51,8 +52,8 @@ LIVE_NOTE = (
 END_TOOL = {
     "name": "end_conversation",
     "description": ("Stop listening and close the conversation. Call it when the user is done: they say goodbye, "
-                    "thanks and nothing else, \"that's all\", \"eso es todo\", \"ya está\", \"nada más\", or ask you to stop "
-                    "listening. ALWAYS answer out loud first, warmly and briefly, in their language, to what they said: "
+                    "thanks and nothing else, \"that's all\", \"eso es todo\", \"ya está\", \"nada más\", \"para\", \"entendido\", "
+                    "\"ok, gracias\", or ask you to stop listening. ALWAYS answer out loud first, warmly and briefly, in their language, to what they said: "
                     "\"gracias\" -> \"¡De nada, señor! Aquí estoy si me necesita.\"; \"está bien\" / \"perfecto\" -> "
                     "\"¡Perfecto! Cualquier cosa me avisa.\" Never close without saying something."),
     "parameters": {"type": "object", "properties": {}},
@@ -102,6 +103,9 @@ class LiveBridge:
         self.said = ""
         self.turn_started = 0.0
         self.first_audio = False
+        self.asked = False  # the last reply ended with a question
+        self.closing_sent = False
+        self.wake_name = ""
         self.tasks: set[asyncio.Task[Any]] = set()
 
     async def run(self) -> None:
@@ -120,6 +124,7 @@ class LiveBridge:
 
         await localtime.zone(settings, self.assistant.weather)  # the house's date and time in the prompt
         system = self.assistant._system_prompt(settings, self.language) + LIVE_NOTE
+        self.wake_name = v.wake_name.strip()
         if v.wake_name.strip():
             system += f" People call you “{v.wake_name.strip()}”: that is your name, and they may start with it."
         model = v.live_model or LIVE_MODEL
@@ -194,12 +199,21 @@ class LiveBridge:
             if sc.get("interrupted"):
                 await self._send({"type": "interrupted"})
             if sc.get("turnComplete"):
+                final = sc.get("interactionStatus") != "IN_PROGRESS"
+                # "Gracias", "para", "eso es todo"…: close once the goodbye has played, even when
+                # Gemini didn't call end_conversation itself.
+                if final and self.heard and not self.closing_sent and is_closing(self.heard, self.wake_name, self.asked):
+                    log.info("live session on %s: %r closes the conversation", self.device_id, self.heard.strip())
+                    self.closing_sent = True
+                    await self._send({"type": "end_conversation"})
+                if final and self.said:
+                    self.asked = self.said.rstrip().endswith("?")
                 if self.said:
                     log.info("live replied on %s: %r", self.device_id, self.said.strip())
                     self._remember()
                     await self.hub.set_assistant_state(self.device_id, "listening", transcript=self.heard.strip(), reply=self.said.strip())
                 # IN_PROGRESS: a filler ("Déjame revisar…") before a tool call; the answer follows.
-                await self._send({"type": "turn_complete", "final": sc.get("interactionStatus") != "IN_PROGRESS"})
+                await self._send({"type": "turn_complete", "final": final})
                 if self.said:
                     self.heard = ""
             if (call := m.get("toolCall")):
@@ -215,6 +229,7 @@ class LiveBridge:
         for call in calls:
             name, args = call.get("name", ""), call.get("args") or {}
             if name == END_TOOL["name"]:
+                self.closing_sent = True
                 log.info("live session on %s: the user is done", self.device_id)
                 await self._send({"type": "end_conversation"})
                 replies.append({"id": call.get("id"), "name": name, "response": {"ok": True}})
