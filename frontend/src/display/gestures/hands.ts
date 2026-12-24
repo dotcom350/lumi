@@ -14,6 +14,7 @@
  *   🙌 both hands open      pause everything
  *   👍 / 👎 thumb            volume up / down (keeps going while held)
  *   ✊ fist, held           close what covers the screen (back)
+ *   🤟 index + pinky, held  night mode on / off
  */
 
 export interface Landmark {
@@ -29,7 +30,7 @@ export interface Hand {
   score: number;
 }
 
-export type Pose = "point" | "two" | "open" | "fist" | "thumb_up" | "thumb_down" | "other";
+export type Pose = "point" | "two" | "open" | "fist" | "thumb_up" | "thumb_down" | "rock" | "other";
 
 export type GestureEvent =
   | { type: "click"; x: number; y: number }
@@ -39,7 +40,8 @@ export type GestureEvent =
   | { type: "previous" }
   | { type: "pause_all" }
   | { type: "volume"; step: 1 | -1 }
-  | { type: "back" };
+  | { type: "back" }
+  | { type: "night" };
 
 export interface CursorState {
   /** 0–1 of the screen (already mirrored: move your hand right, the cursor goes right). */
@@ -63,6 +65,7 @@ export function pose(hand: Hand): Pose {
   const g = hand.score >= 0.6 ? hand.gesture : "None";
   if (g === "Thumb_Up") return "thumb_up";
   if (g === "Thumb_Down") return "thumb_down";
+  if (g === "ILoveYou") return "rock";
   const lm = hand.landmarks;
   if (lm.length < 21) return "other";
   const index = extended(lm, 8, 6);
@@ -72,6 +75,7 @@ export function pose(hand: Hand): Pose {
   if (index && middle && ring && pinky) return "open";
   if (index && middle && !ring && !pinky) return "two";
   if (index && !middle && !ring && !pinky) return "point";
+  if (index && !middle && !ring && pinky) return "rock";
   if (!index && !middle && !ring && !pinky) return g === "Closed_Fist" || g === "None" ? "fist" : "other";
   if (g === "Open_Palm") return "open";
   if (g === "Victory") return "two";
@@ -239,6 +243,9 @@ export class GestureInterpreter {
 
     // ✊ held: back
     if (now === "fist" && this.held("fist", t, HOLD_FIST_MS)) out.push({ type: "back" });
+
+    // 🤟 held: night mode on / off
+    if (now === "rock" && this.held("rock", t, HOLD_FIST_MS)) out.push({ type: "night" });
 
     return out;
   }

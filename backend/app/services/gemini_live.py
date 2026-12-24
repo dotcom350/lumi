@@ -133,12 +133,8 @@ class LiveBridge:
             system += f" People call you “{v.wake_name.strip()}”: that is your name, and they may start with it."
         model = v.live_model or LIVE_MODEL
         try:
-            async with websockets.connect(LIVE_URL, additional_headers={"x-goog-api-key": key}, max_size=None,
-                                          open_timeout=10, ping_interval=20) as gws:
-                await gws.send(json.dumps(setup_message(model, system, await self.assistant.tools(), voice, v.end_silence_ms)))
-                first = json.loads(await asyncio.wait_for(gws.recv(), 10))
-                if "setupComplete" not in first:
-                    raise RuntimeError(f"Gemini Live refused the session: {str(first)[:200]}")
+            gws = await self._open(key, model, setup_message(model, system, await self.assistant.tools(), voice, v.end_silence_ms))
+            async with gws:
                 log.info("live session on %s (%s, voice %s)", self.device_id, model, voice)
                 await self._send({"type": "ready", "model": model, "rate": OUT_RATE})
                 await self.hub.set_assistant_state(self.device_id, "listening")
@@ -156,6 +152,28 @@ class LiveBridge:
         finally:
             self._remember()
             await self.hub.set_assistant_state(self.device_id, "idle")
+
+    async def _open(self, raw_key: str, model: str, setup: dict[str, Any]) -> Any:
+        """A ready Gemini Live session, with the first of the keys that can open one."""
+        last: Exception = RuntimeError("Gemini API key not configured")
+        for key in gemini.key_order(raw_key):
+            gws = None
+            try:
+                gws = await websockets.connect(LIVE_URL, additional_headers={"x-goog-api-key": key}, max_size=None,
+                                               open_timeout=10, ping_interval=20)
+                await gws.send(json.dumps(setup))
+                first = json.loads(await asyncio.wait_for(gws.recv(), 10))
+                if "setupComplete" not in first:
+                    raise RuntimeError(f"Gemini Live refused the session: {str(first)[:200]}")
+                gemini.mark_good(key)
+                return gws
+            except (OSError, asyncio.TimeoutError, websockets.WebSocketException, RuntimeError, ValueError) as exc:
+                last = exc
+                gemini.mark_bad(key, 429)
+                log.warning("live session with key %s (%s) failed: %s", gemini.mask(key), model, exc)
+                if gws is not None:
+                    await gws.close()
+        raise last
 
     async def _uplink(self, gws: Any) -> None:
         """Display microphone -> Gemini."""

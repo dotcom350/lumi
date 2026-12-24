@@ -73,6 +73,11 @@ describe("gestures", () => {
     expect(run(g, () => [hand(OPEN, { dx: -0.2 }), hand(OPEN, { dx: 0.2 })], 0, 1500)).toEqual(["pause_all"]);
   });
 
+  it("🤟 held toggles night mode, once", () => {
+    const g = new GestureInterpreter();
+    expect(run(g, () => [hand([true, false, false, true])], 0, 3000)).toEqual(["night"]);
+  });
+
   it("a thumb up keeps raising the volume", () => {
     const g = new GestureInterpreter();
     const events = run(g, () => [hand([false, false, false, false], { gesture: "Thumb_Up" })], 0, 2000);

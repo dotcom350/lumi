@@ -9,9 +9,14 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import re
+import time
 from typing import Any
 
 import httpx
+
+log = logging.getLogger("lumi.gemini")
 
 GEMINI_SECRET = "gemini_api_key"
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
@@ -44,6 +49,66 @@ def _headers(key: str) -> dict[str, str]:
     return {"x-goog-api-key": key, "Content-Type": "application/json"}
 
 
+# ---------------------------------------------------------------- several keys
+# The secret may hold several API keys (one per line, or separated by commas or spaces). Each call
+# starts with the key that last worked; a key that hits its quota (429), is rejected (401/403) or
+# meets an overloaded or failing server (5xx) rests a while and the next one is tried at once.
+_RETRY = {401, 403, 429, 500, 502, 503, 504}
+_resting: dict[str, float] = {}  # key -> until (monotonic)
+_last_good = ""
+
+
+def split_keys(raw: str | None) -> list[str]:
+    seen: list[str] = []
+    for k in re.split(r"[\s,;]+", raw or ""):
+        k = k.strip().strip("\"'")
+        if k and k not in seen:
+            seen.append(k)
+    return seen
+
+
+def key_order(raw: str | None) -> list[str]:
+    """The keys to try, best first: the last good one, then the others, resting ones last."""
+    keys = split_keys(raw)
+    now = time.monotonic()
+    return sorted(keys, key=lambda k: (_resting.get(k, 0) > now, k != _last_good, keys.index(k)))
+
+
+def mark_bad(key: str, status: int) -> None:
+    # A wrong or blocked key rests long; quota and overload, a minute.
+    _resting[key] = time.monotonic() + (1800 if status in (401, 403) else 60)
+
+
+def mark_good(key: str) -> None:
+    global _last_good
+    _last_good = key
+    _resting.pop(key, None)
+
+
+def mask(key: str) -> str:
+    return f"…{key[-4:]}" if len(key) > 4 else "…"
+
+
+async def _send(client: httpx.AsyncClient, method: str, url: str, raw_key: str, **kw: Any) -> httpx.Response:
+    """One request, with the next key whenever a key fails in a way another key may not."""
+    keys = key_order(raw_key)
+    if not keys:
+        raise GeminiError("Gemini API key not configured")
+    resp: httpx.Response | None = None
+    for i, key in enumerate(keys):
+        resp = await client.request(method, url, headers=_headers(key), **kw)
+        retry = resp.status_code in _RETRY or (resp.status_code == 400 and "api key" in resp.text.lower())
+        if not retry:
+            if resp.status_code < 400:
+                mark_good(key)
+            return resp
+        mark_bad(key, resp.status_code)
+        if i + 1 < len(keys):
+            log.warning("Gemini key %s got HTTP %s; trying the next key", mask(key), resp.status_code)
+    assert resp is not None
+    return resp
+
+
 def _error(resp: httpx.Response) -> GeminiError:
     try:
         err = resp.json().get("error") or {}
@@ -70,7 +135,7 @@ async def list_models(key: str, timeout: float = 15) -> list[dict[str, Any]]:
             params: dict[str, Any] = {"pageSize": 200}
             if token:
                 params["pageToken"] = token
-            resp = await client.get(f"{GEMINI_API}/models", params=params, headers=_headers(key))
+            resp = await _send(client, "GET", f"{GEMINI_API}/models", key, params=params)
             if resp.status_code != 200:
                 raise _error(resp)
             data = resp.json()
@@ -174,7 +239,7 @@ async def chat(key: str, model: str, messages: list[dict[str, Any]], tools: list
              "parametersJsonSchema": t["function"].get("parameters") or {"type": "object", "properties": {}}}
             for t in tools if t.get("function")]}]
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(f"{GEMINI_API}/models/{model}:generateContent", json=body, headers=_headers(key))
+        resp = await _send(client, "POST", f"{GEMINI_API}/models/{model}:generateContent", key, json=body)
     if resp.status_code != 200:
         raise _error(resp)
     data = resp.json()
@@ -206,7 +271,7 @@ async def transcribe(key: str, wav: bytes, model: str = "", timeout: float = 20)
         "generationConfig": {"temperature": 0, "maxOutputTokens": 400},
     }
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(f"{GEMINI_API}/models/{model or STT_MODEL}:generateContent", json=body, headers=_headers(key))
+        resp = await _send(client, "POST", f"{GEMINI_API}/models/{model or STT_MODEL}:generateContent", key, json=body)
     if resp.status_code != 200:
         raise _error(resp)
     return _text(resp.json())
@@ -220,7 +285,7 @@ async def speak(key: str, text: str, voice: str = "", model: str = "", timeout: 
                              "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice or DEFAULT_VOICE}}}},
     }
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(f"{GEMINI_API}/models/{model or TTS_MODEL}:generateContent", json=body, headers=_headers(key))
+        resp = await _send(client, "POST", f"{GEMINI_API}/models/{model or TTS_MODEL}:generateContent", key, json=body)
     if resp.status_code != 200:
         raise _error(resp)
     parts = ((resp.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or []

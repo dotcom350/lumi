@@ -135,3 +135,36 @@ def test_failed_stream_moves_to_the_next_result_then_searches_the_title():
     assert asyncio.run(m.alternative("d", "radio", "u2", "B"))["uri"] == "u9"
     assert m.radio.queries == ["B"]
     assert asyncio.run(m.alternative("d", "spotify", "x", "y")) is None
+
+
+@pytest.mark.asyncio
+async def test_gemini_rotates_keys_on_quota():
+    import httpx
+    import respx
+
+    from app.services import gemini
+
+    gemini._resting.clear()
+    gemini._last_good = ""
+    seen: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        key = request.headers["x-goog-api-key"]
+        seen.append(key)
+        if key == "AAA":
+            return httpx.Response(429, json={"error": {"message": "quota"}})
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "hola"}]}}]})
+
+    with respx.mock:
+        respx.post(url__regex=r".*generateContent").mock(side_effect=reply)
+        assert await gemini.transcribe("AAA, BBB", b"wav") == "hola"
+        assert seen == ["AAA", "BBB"]
+        # The key that worked goes first next time; the one over quota rests.
+        assert await gemini.transcribe("AAA\nBBB", b"wav") == "hola"
+        assert seen[-1] == "BBB" and len(seen) == 3
+
+
+def test_split_keys():
+    from app.services import gemini
+
+    assert gemini.split_keys(' "k1", k2\nk3 ;k1 ') == ["k1", "k2", "k3"]

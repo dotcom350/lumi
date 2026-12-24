@@ -23,6 +23,7 @@ import { SearchScreen } from "./Search";
 import { MarketView } from "./panels/MarketView";
 import { ReadingView } from "./panels/ReadingView";
 import { HandControl } from "./gestures/HandControl";
+import { NightButton } from "./NightControl";
 import { TimersOverlay } from "./TimersOverlay";
 import { voiceListener } from "./wake/listener";
 import { WeatherScreen } from "./WeatherScreen";
@@ -348,6 +349,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
           className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] z-30 flex gap-2"
           animate={{ opacity: idle && view !== "ambient" ? 0 : 1 }}
         >
+          <NightButton />
           <TalkButton lang={lang} send={send} />
         </motion.div>
       )}

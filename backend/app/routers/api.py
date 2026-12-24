@@ -62,6 +62,35 @@ async def weather(_: Principal = Depends(require_device_or_admin)) -> dict[str, 
     return {**data, "location": s.weather_location_name}
 
 
+class NightBody(BaseModel):
+    on: bool | None = None  # on / off now, until the next scheduled change
+    clear: bool = False  # back to the schedule
+    start: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    end: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    mic_off: bool | None = None
+
+
+@router.post("/night")
+async def night(body: NightBody, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """Night mode from the display itself: the moon button, a gesture, the hours."""
+    import datetime as dt
+
+    patch: dict[str, Any] = {}
+    if body.start:
+        patch["night_start"] = body.start
+    if body.end:
+        patch["night_end"] = body.end
+    if body.mic_off is not None:
+        patch["night_mic_off"] = body.mic_off
+    if body.clear:
+        patch.update(night_override="", night_override_at="")
+    elif body.on is not None:
+        # When it ends is worked out by each display on its own clock (the user's local time).
+        patch.update(night_override="on" if body.on else "off", night_override_at=dt.datetime.now(dt.timezone.utc).isoformat())
+    settings = await ctx().store.update({"appearance": patch}) if patch else await ctx().store.get()
+    return settings.appearance.model_dump()
+
+
 @router.get("/market")
 async def market(asset: str, quote: str | None = None, range: str | None = None, compare: str | None = None,  # noqa: A002
                  focus: str | None = None, market: str | None = None, date: str | None = None,

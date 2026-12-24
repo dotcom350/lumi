@@ -250,7 +250,9 @@ export function WakeWord({ lang, send }: { lang: Lang; send: (msg: unknown) => v
     return () => clearInterval(id);
   }, [appearance]);
   const micSleeps = nightNow && appearance?.night_mic_off !== false;
-  const enabled = !!device && !!voice && voice.display_wake_word !== false && device.config.mic_enabled !== false && !micMuted && !agentVoice && !micSleeps && (words.length > 0 || !!wakeName);
+  const enabled = !!device && !!voice && voice.display_wake_word !== false && device.config.mic_enabled !== false && !micMuted && !agentVoice && (words.length > 0 || !!wakeName);
+  // At night the stream stays open (a tap still talks through the live conversation), deaf to the name.
+  useEffect(() => voiceListener.setAsleep(micSleeps), [micSleeps]);
   const label = [...(wakeName ? [wakeName] : []), ...words.map((w) => WAKE_LABELS[w])].map((w) => `“${w}”`).join(" / ");
 
   useEffect(() => voiceListener.subscribe((wake) => set({ wake })), [set]);

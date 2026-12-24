@@ -18,7 +18,7 @@ interface IntegrationStatus {
   meta: { has_key: boolean; llm: string; stt: string; model: string; models: string[] };
   nvidia: { has_key: boolean; model: string; recommended: string; asr_model: string; tts_voices?: { en: string; es: string } };
   openrouter: { has_key: boolean; stt_model: string; chat_model: string; voices: string[] };
-  gemini: { has_key: boolean; model: string; recommended: string; tts_model: string; tts_models: string[] };
+  gemini: { has_key: boolean; keys?: number; model: string; recommended: string; tts_model: string; tts_models: string[] };
   chatgpt: { connected: boolean; email?: string; name?: string; plan_usage?: boolean; usage_url?: string; model: string; reasoning: string; redirect_uri: string };
   stt: string;
   local_music: { available: boolean; root: string; scanning: boolean; last_scan: number | null; tracks: number };
@@ -696,8 +696,15 @@ function GeminiGroup({ status, onChange }: { status: IntegrationStatus | null; o
         </>
       }
     >
-      <Row label="API key" hint={hasKey ? "Key saved and verified" : "Not configured"}>
-        <SecretInput placeholder={hasKey ? "Enter to replace" : "Gemini API key"} onSave={(val) => adminApi.put("/api/admin/integrations/gemini/key", { value: val }).then(onChange)} />
+      <Row
+        label="API keys"
+        hint={
+          hasKey
+            ? `${(status?.gemini.keys ?? 1) > 1 ? `${status?.gemini.keys} keys` : "Key"} saved and verified. Several keys, separated by commas: when one fails (quota, overload, rejected) the next is used at once. Saving replaces them all.`
+            : "Not configured. Several keys can go in, separated by commas: when one fails the next is used."
+        }
+      >
+        <SecretInput placeholder={hasKey ? "Enter all keys to replace (key1, key2, …)" : "Gemini API key (or key1, key2, …)"} onSave={(val) => adminApi.put("/api/admin/integrations/gemini/key", { value: val }).then(onChange)} />
       </Row>
       <Row label="Brain model" hint={error ?? (models ? `Recommended: ${models.recommended}` : hasKey ? "Loading models…" : "Save the key to list the models")}>
         <Select value={v.gemini_model || AUTO} onValueChange={(x) => update("voice", { gemini_model: x === AUTO ? "" : x })} disabled={!hasKey}>

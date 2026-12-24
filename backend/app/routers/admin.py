@@ -209,6 +209,7 @@ async def integrations(_: str = Depends(require_admin)) -> dict[str, Any]:
         },
         "gemini": {
             "has_key": await c.store.has_secret(gemini.GEMINI_SECRET),
+            "keys": len(gemini.split_keys(await c.store.get_secret(gemini.GEMINI_SECRET))),
             "model": settings.voice.gemini_model,
             "recommended": gemini.CHAT_MODEL,
             "tts_model": settings.voice.gemini_tts_model,
@@ -559,18 +560,21 @@ async def chatgpt_logout(_: str = Depends(require_admin)) -> dict[str, Any]:
 # Google Gemini --------------------------------------------------------------
 @router.put("/integrations/gemini/key")
 async def set_gemini_key(body: SecretBody, _: str = Depends(require_admin)) -> dict[str, Any]:
-    key = openai_compat.clean_key(body.value)
-    if key:
+    """One key, or several (one per line or comma separated): when one fails the next is used."""
+    keys = [openai_compat.clean_key(k) for k in gemini.split_keys(body.value)]
+    keys = [k for k in keys if k]
+    for i, key in enumerate(keys):
+        label = f"Key {i + 1} (…{key[-4:]})" if len(keys) > 1 else "The key"
         try:
             models = await gemini.list_models(key)
         except gemini.GeminiError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, f"{label}: {exc}") from exc
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Gemini unreachable: {exc}") from exc
         if not models:
-            raise HTTPException(400, "Gemini accepted the key but offers no models")
-    await ctx().store.set_secret(gemini.GEMINI_SECRET, key or None)
-    return {"ok": True, "has_key": bool(key)}
+            raise HTTPException(400, f"{label}: Gemini accepted it but offers no models")
+    await ctx().store.set_secret(gemini.GEMINI_SECRET, "\n".join(keys) or None)
+    return {"ok": True, "has_key": bool(keys), "keys": len(keys)}
 
 
 @router.get("/integrations/gemini/models")

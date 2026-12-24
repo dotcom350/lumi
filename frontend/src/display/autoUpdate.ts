@@ -5,6 +5,9 @@ import { mediaPlaying, useDisplay } from "@/lib/store";
 const CHECK_MS = 2 * 60_000;
 const QUIET_POLL_MS = 15_000;
 const TRIED_KEY = "lumi.update-tried";
+// Music that never stops would hold an update back forever: after this long, playing music alone
+// doesn't (playback resumes by itself after the reload).
+const MUSIC_WAIT_MS = 15 * 60_000;
 
 /** The hashed main script this page runs (/assets/index-abc123.js); null in development. */
 function currentScript(): string | null {
@@ -19,9 +22,10 @@ async function latestScript(): Promise<string | null> {
 }
 
 /** Nothing on screen would be cut off by a reload: no conversation, nothing ringing or playing. */
-function quiet(): boolean {
+function quiet(waitedMs = 0): boolean {
   const s = useDisplay.getState();
-  return s.talk === "off" && !s.ringing && !mediaPlaying(s.media);
+  const busy = s.talk !== "off" || !!s.ringing || !!s.panel || s.speechCtl !== null;
+  return !busy && (!mediaPlaying(s.media) || waitedMs > MUSIC_WAIT_MS);
 }
 
 let reloading = false;
@@ -59,15 +63,19 @@ export function useAutoUpdate(): void {
     const mine = currentScript();
     if (!mine) return;
     let target: string | null = null;
+    let since = 0; // when the new version was found
     let stopped = false;
     const check = async () => {
       if (stopped || reloading) return;
       try {
         if (!target) {
           const latest = await latestScript();
-          if (latest && latest !== mine) target = latest;
+          if (latest && latest !== mine) {
+            target = latest;
+            since = Date.now();
+          }
         }
-        if (target && quiet()) reloadInto(target);
+        if (target && quiet(Date.now() - since)) reloadInto(target);
       } catch {
         /* offline: try again later */
       }

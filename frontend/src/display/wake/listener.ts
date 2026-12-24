@@ -66,6 +66,8 @@ export class VoiceListener {
   private worker: Worker | null = null;
   private workerReady = false;
   private detecting = true;
+  /** Night mode: the name and wake words are ignored; the microphone stays ready for a tap. */
+  private asleep = false;
   private recent: Int16Array[] = [];
   private levels: number[] = [];
   private sink: ((pcm: Int16Array, lvl: number) => void) | null = null;
@@ -145,6 +147,11 @@ export class VoiceListener {
   }
 
   /** Pause wake word detection (while the assistant listens, thinks or talks). */
+  setAsleep(on: boolean): void {
+    if (!on && this.asleep && this.detecting) this.post({ type: "reset" });
+    this.asleep = on;
+  }
+
   setDetecting(on: boolean): void {
     if (on && !this.detecting) this.post({ type: "reset" });
     this.detecting = on;
@@ -452,7 +459,7 @@ export class VoiceListener {
         break;
       case "wake":
         this.report({ event: "detected", word: msg.word, score: msg.score });
-        if (this.detecting && !this.sink) this.onWake?.(msg.word, msg.score);
+        if (this.detecting && !this.asleep && !this.sink) this.onWake?.(msg.word, msg.score);
         break;
       case "near":
         this.report({ event: "near_miss", word: msg.word, score: msg.score, threshold: this.cfg?.threshold });
@@ -476,9 +483,10 @@ export class VoiceListener {
     }
     if (this.sink) this.sink(pcm, lvl);
     else {
-      if (this.detecting && this.workerReady) this.post({ type: "frame", pcm });
-      if (this.detecting && this.spotting) this.spotPhrase(pcm, lvl);
-      if (this.detecting && this.music) this.spotLoud(lvl);
+      const listening = this.detecting && !this.asleep;
+      if (listening && this.workerReady) this.post({ type: "frame", pcm });
+      if (listening && this.spotting) this.spotPhrase(pcm, lvl);
+      if (listening && this.music) this.spotLoud(lvl);
     }
   }
 

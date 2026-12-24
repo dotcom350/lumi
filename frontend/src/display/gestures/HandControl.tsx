@@ -1,10 +1,13 @@
-import { Hand as HandIcon, Pause, Play, SkipBack, SkipForward, Undo2, Volume1, Volume2 } from "lucide-react";
+import { Hand as HandIcon, Moon, Pause, Play, SkipBack, SkipForward, Sun, Undo2, Volume1, Volume2 } from "lucide-react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 
 import { mediaPlaying, useDisplay, voiceActive } from "@/lib/store";
 
+import { isNight } from "@/lib/appearance";
+
 import { nowPlaying, useMediaControl } from "../media";
+import { setNight } from "../NightControl";
 import { type CursorState, type GestureEvent, GestureInterpreter } from "./hands";
 import { hasCamera, HandTracker } from "./tracker";
 
@@ -151,6 +154,13 @@ export function HandControl() {
           say(e.step > 0 ? <Volume2 /> : <Volume1 />, `${es ? "Volumen" : "Volume"} ${v}%`);
           break;
         }
+        case "night": {
+          if (!st.settings) break;
+          const on = !isNight(st.settings.appearance);
+          void setNight({ on });
+          say(on ? <Moon /> : <Sun />, on ? (es ? "Modo noche activado" : "Night mode on") : es ? "Modo noche desactivado" : "Night mode off");
+          break;
+        }
         case "back":
           if (st.panel || st.videoFull || st.timerFull || st.screen !== "auto") {
             window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -204,7 +214,11 @@ export function HandControl() {
     });
 
     void (async () => {
-      if (!(await hasCamera()) || cancelled) return;
+      if (!(await hasCamera())) {
+        if (!cancelled) useDisplay.getState().notify(es ? "Gestos: este dispositivo no tiene cámara" : "Gestures: this device has no camera", "error");
+        return;
+      }
+      if (cancelled) return;
       try {
         await tracker.start();
         if (!cancelled) setTracking(true);
