@@ -103,7 +103,12 @@ export class HandTracker {
       }
     }
     if (hands.length) this.lastHands = now;
-    this.onFrame(hands, now);
+    // Whatever goes wrong handling one frame, the next one still comes (the hand never stops being followed).
+    try {
+      this.onFrame(hands, now);
+    } catch (e) {
+      console.warn("gestures: frame skipped", e);
+    }
     const idle = now - this.lastHands > IDLE_AFTER_MS;
     this.timer = window.setTimeout(this.loop, Math.max(0, (idle ? IDLE_MS : ACTIVE_MS) - (performance.now() - now)));
   };
