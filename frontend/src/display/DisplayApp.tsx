@@ -410,7 +410,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
       </AnimatePresence>
 
       <TimersOverlay lang={lang} corner={view !== "ambient" && !s.panel} />
-      <HandControl />
+      <HandControl send={send} />
       <WakeWord lang={lang} send={send} />
       <AssistantOverlay lang={lang} />
       <Toast />

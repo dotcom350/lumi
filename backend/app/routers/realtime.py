@@ -141,6 +141,20 @@ async def _on_display_message(device_id: str, conn: Any, msg: dict[str, Any]) ->
     elif kind == "wake":
         # Browser wake word diagnostics: status, detections, near misses (for tuning sensitivity), speed.
         log_wake_event(device_id, msg)
+    elif kind == "gestures":
+        # Hand gesture diagnostics: camera, GPU or CPU, frames read, hands found, model errors.
+        log_gesture_event(device_id, msg)
+
+
+_GESTURE_FIELDS = ("delegate", "frames", "withHands", "errors", "recoveries", "video", "gpu", "lastError")
+
+
+def log_gesture_event(device_id: str, msg: dict[str, Any]) -> None:
+    event = str(msg.get("event") or "")[:24]
+    if not event:
+        return
+    fields = " ".join(f"{k}={str(msg[k])[:200]}" for k in _GESTURE_FIELDS if k in msg and msg[k] not in ("", None))
+    log.info("display gestures %s on %s: %s", event, device_id, fields)
 
 
 _WAKE_FIELDS = ("status", "detail", "word", "score", "threshold", "words", "load_ms", "rate", "frame_ms", "reason")

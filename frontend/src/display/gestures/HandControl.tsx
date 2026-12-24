@@ -128,7 +128,23 @@ interface Toast {
  * Hand gestures with the camera (Admin > Devices > Hand gestures): a cursor that follows your
  * finger, taps, smooth scrolling, and media controls. See ./hands.ts for the gestures.
  */
-export function HandControl() {
+/** The graphics card the browser draws with (for the diagnostics: a software renderer is slow). */
+function webglRenderer(): string {
+  try {
+    const gl = document.createElement("canvas").getContext("webgl");
+    if (!gl) return "no webgl";
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const name = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return String(name).slice(0, 120);
+  } catch {
+    return "unknown";
+  }
+}
+
+export function HandControl({ send }: { send?: (msg: unknown) => void }) {
+  const sendRef = useRef(send);
+  sendRef.current = send;
   const enabled = useDisplay((s) => !!s.device?.config.gestures);
   const style = useDisplay((s) => s.device?.config.gesture_cursor ?? "hand");
   const anchor = useDisplay((s) => s.device?.config.gesture_anchor ?? "index");
@@ -350,14 +366,19 @@ export function HandControl() {
       (sliding || slid ? events.filter((e) => e.type !== "click" && e.type !== "scroll") : events).forEach(act);
     });
 
+    let statsTimer = 0;
     void (async () => {
       if (!(await hasCamera())) {
+        sendRef.current?.({ type: "gestures", event: "no_camera" });
         if (!cancelled) useDisplay.getState().notify(es ? "Gestos: este dispositivo no tiene cámara" : "Gestures: this device has no camera", "error");
         return;
       }
       if (cancelled) return;
+      const report = (event: string, extra: Record<string, unknown> = {}) => sendRef.current?.({ type: "gestures", event, ...extra });
       try {
         await tracker.start();
+        report("started", { ...tracker.takeStats(), gpu: webglRenderer() });
+        statsTimer = window.setInterval(() => report("stats", { ...tracker.takeStats() }), 15_000);
         if (!cancelled) {
           useDisplay.getState().set({ gestures: "on" });
           say(<HandIcon />, es ? "Gestos activados: muestra la mano" : "Gestures on: show your hand");
@@ -365,6 +386,7 @@ export function HandControl() {
       } catch (e) {
         if (cancelled) return;
         const denied = (e as Error).name === "NotAllowedError";
+        report("start_failed", { lastError: `${(e as Error).name}: ${(e as Error).message}`.slice(0, 200) });
         useDisplay
           .getState()
           .notify(
@@ -382,6 +404,7 @@ export function HandControl() {
 
     return () => {
       cancelled = true;
+      clearInterval(statsTimer);
       tracker.stop();
       cancelAnimationFrame(raf);
       setHover(null);
