@@ -210,6 +210,7 @@ export function ReadingView({ panel, onClose }: { panel: ReadingPanel; onClose: 
         onPointerMove={(e) => drag.current && e.buttons && scrollTo(drag.current.base + (e.clientY - drag.current.start))}
         onPointerUp={() => (drag.current = null)}
         onPointerCancel={() => (drag.current = null)}
+        data-hand-scroll
         className="relative mx-auto w-full max-w-[min(64rem,88vw)] flex-1 touch-none overflow-hidden"
         style={{ maskImage: "linear-gradient(to bottom, transparent, black 9%, black 88%, transparent)", WebkitMaskImage: "linear-gradient(to bottom, transparent, black 9%, black 88%, transparent)" }}
       >

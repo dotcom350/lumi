@@ -23,6 +23,7 @@ import { SearchScreen } from "./Search";
 import { MarketView } from "./panels/MarketView";
 import { ReadingView } from "./panels/ReadingView";
 import { GestureBadge, HandControl } from "./gestures/HandControl";
+import { LIGHTS_EVENT, LightsButton } from "./LightsControl";
 import { NightButton } from "./NightControl";
 import { TimersOverlay } from "./TimersOverlay";
 import { voiceListener } from "./wake/listener";
@@ -132,6 +133,9 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
             break;
           case "panel":
             set({ panel: msg.panel, sleeping: false });
+            break;
+          case "lights":
+            window.dispatchEvent(new CustomEvent(LIGHTS_EVENT, { detail: msg.state }));
             break;
           case "close_panel":
             // "Cierra la gráfica": whatever covers the screen goes away (playback continues).
@@ -377,6 +381,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
           animate={{ opacity: idle && view !== "ambient" ? 0 : 1 }}
         >
           <GestureBadge />
+          <LightsButton />
           <NightButton />
           <TalkButton lang={lang} send={send} />
         </motion.div>

@@ -47,7 +47,7 @@ export type GestureEvent =
 
 /** A hold in progress, for the ring that fills on screen until it acts. */
 export interface HoldState {
-  kind: "toggle" | "pause_all" | "back" | "night";
+  kind: "toggle" | "pause_all" | "back" | "night" | "press" | "drag";
   /** 0 … 1 (acts at 1). */
   progress: number;
   /** Where to draw it, 0–1 of the screen. */
@@ -87,7 +87,8 @@ export function pose(hand: Hand): Pose {
   const ring = extended(lm, 16, 14);
   const pinky = extended(lm, 20, 18);
   // Thumb and index tip together (index not curled into the palm): the cursor's pinch.
-  if (dist(lm[4], lm[8]) / size(lm) < 0.38 && dist(lm[8], lm[0]) > dist(lm[5], lm[0])) return "point";
+  // (up to past the pinch's let-go distance, so letting go still reads as pointing and taps)
+  if (dist(lm[4], lm[8]) / size(lm) < 0.5 && dist(lm[8], lm[0]) > dist(lm[5], lm[0])) return "point";
   if (index && middle && ring && pinky) return "open";
   if (index && middle && !ring && !pinky) return "two";
   if (index && !middle && !ring && !pinky) return "point";
@@ -160,6 +161,16 @@ const POSE_SETTLE_MS = 120; // a pose must last this long before it counts (no f
 const PINCH_IN = 0.26; // thumb tip to index tip, in hand sizes: pinched…
 const PINCH_OUT = 0.42; // …and let go
 const DRAG_START = 0.035; // a pinch that moves this far (of the screen) scrolls instead of tapping
+// Rest the fingertip on something for a second: it's pressed, like a finger on glass. On a button
+// that's a tap; on a slider or something that scrolls, it holds on and follows the finger until
+// the finger rests again.
+const DWELL_MS = 1000;
+const DWELL_SHOW_MS = 250; // the ring around the fingertip appears after this
+const DWELL_RADIUS = 0.022; // of the screen: steadier than this counts as resting
+const DWELL_REARM = 0.05; // after a press, the finger moves this far before the next one
+const PRESS_MOVE = 0.02; // a press that moves this far is a drag
+const PRESS_RELEASE_MS = 700; // a drag ends when the finger rests this long
+const PRESS_IDLE_MS = 2000; // a press that never moves lets go after this
 
 export class GestureInterpreter {
   /** Where the pointer sits: the index fingertip, or the middle of the hand (steadier). */
@@ -168,6 +179,11 @@ export class GestureInterpreter {
   /** The hold being made, if any. */
   hold: HoldState | null = null;
   private stillFrom: { t: number; x: number; y: number } | null = null;
+  /** Whether a fingertip press at this point (0–1 of the screen) holds on to drag, rather than tap. */
+  canDrag: (x: number, y: number) => boolean = () => false;
+  private dwell: { t: number; x: number; y: number } | null = null;
+  private dwellArmed = true;
+  private press: { x: number; y: number; lastY: number; moved: boolean; still: { t: number; x: number; y: number } } | null = null;
 
   private fx = new OneEuro();
   private fy = new OneEuro();
@@ -234,7 +250,20 @@ export class GestureInterpreter {
         if (!this.pinch.dragging) out.push({ type: "click", x: this.pinch.x, y: this.pinch.y });
         this.pinch = null;
       }
-      this.cursor = { x, y, visible: true, pressing: pinched, scrolling: !!this.pinch?.dragging, pinch: Math.max(0, Math.min(1, (PINCH_OUT + 0.15 - ratio) / (PINCH_OUT + 0.15 - PINCH_IN))) };
+      if (pinched) {
+        // a pinch is its own press: no resting press on top of it, nor right after
+        this.press = null;
+        this.dwell = { t, x, y };
+        this.dwellArmed = false;
+      } else this.rest(x, y, t, out);
+      this.cursor = {
+        x,
+        y,
+        visible: true,
+        pressing: pinched || !!this.press,
+        scrolling: !!this.pinch?.dragging || !!this.press?.moved,
+        pinch: Math.max(0, Math.min(1, (PINCH_OUT + 0.15 - ratio) / (PINCH_OUT + 0.15 - PINCH_IN))),
+      };
     } else if (now === "two" && hand) {
       // Two fingers: scroll, the hand's vertical movement, in screen heights.
       const mid = toScreen({ x: (hand.landmarks[8].x + hand.landmarks[12].x) / 2, y: (hand.landmarks[8].y + hand.landmarks[12].y) / 2 });
@@ -250,7 +279,14 @@ export class GestureInterpreter {
       this.hideCursor();
     }
     if (now !== "two") this.scrollY = null;
-    if (now !== "point") this.pinch = null;
+    if (now !== "point") {
+      // The pose changed mid-pinch (letting go can look like it for a moment): still a tap.
+      if (this.pinch && !this.pinch.dragging) out.push({ type: "click", x: this.pinch.x, y: this.pinch.y });
+      this.pinch = null;
+      this.press = null;
+      this.dwell = null;
+      this.dwellArmed = true;
+    }
 
     // Open hand: swipe, or held still to play / pause
     if (now === "open" && hand) {
@@ -354,6 +390,43 @@ export class GestureInterpreter {
   }
 
   /** True once, when the current pose has been held `ms` (and not too soon after another action). */
+  /** The fingertip resting: a press (tap, or hold on and drag), and letting go of it. */
+  private rest(x: number, y: number, t: number, out: GestureEvent[]) {
+    const p = this.press;
+    if (p) {
+      if (Math.hypot(x - p.x, y - p.y) > PRESS_MOVE) p.moved = true;
+      if (p.moved && Math.abs(y - p.lastY) > 0.002) out.push({ type: "scroll", dy: y - p.lastY });
+      p.lastY = y;
+      if (Math.hypot(x - p.still.x, y - p.still.y) > DWELL_RADIUS) p.still = { t, x, y };
+      const stillFor = t - p.still.t;
+      if ((p.moved && stillFor >= PRESS_RELEASE_MS) || (!p.moved && stillFor >= PRESS_IDLE_MS)) {
+        this.press = null;
+        this.dwell = { t, x, y };
+        this.dwellArmed = false;
+      } else this.hold = { kind: "drag", progress: 1, x, y };
+      return;
+    }
+    const d = this.dwell ? Math.hypot(x - this.dwell.x, y - this.dwell.y) : Infinity;
+    if (!this.dwellArmed) {
+      if (d > DWELL_REARM) {
+        this.dwellArmed = true;
+        this.dwell = { t, x, y };
+      }
+      return;
+    }
+    if (d > DWELL_RADIUS) {
+      this.dwell = { t, x, y };
+      return;
+    }
+    const held = t - this.dwell!.t;
+    const at = this.dwell!;
+    if (held >= DWELL_MS) {
+      this.dwellArmed = false;
+      if (this.canDrag(at.x, at.y)) this.press = { x, y, lastY: y, moved: false, still: { t, x, y } };
+      else out.push({ type: "click", x: at.x, y: at.y });
+    } else if (held >= DWELL_SHOW_MS) this.hold = { kind: "press", progress: held / DWELL_MS, x: at.x, y: at.y };
+  }
+
   private showHold(name: string, kind: HoldState["kind"], t: number, ms: number, at: { x: number; y: number }) {
     if (this.fired.has(name) || t - this.lastAction < COOLDOWN_MS) return;
     const since = t - this.poseSince;

@@ -124,12 +124,18 @@ class MediaSettings(BaseModel):
     spotify_device_name: str = "Lumi"
 
 
+class LightsSettings(BaseModel):
+    # LED Lights API (a phone beside the strip serves it): its address; the key is stored encrypted.
+    url: str = ""
+
+
 class Settings(BaseModel):
     general: GeneralSettings = GeneralSettings()
     appearance: AppearanceSettings = AppearanceSettings()
     audio: AudioSettings = AudioSettings()
     voice: VoiceSettings = VoiceSettings()
     media: MediaSettings = MediaSettings()
+    lights: LightsSettings = LightsSettings()
 
 
 SETTINGS_SECTIONS = tuple(Settings.model_fields.keys())

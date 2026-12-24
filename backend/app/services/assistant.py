@@ -26,6 +26,7 @@ from ..config import Config
 from . import chatgpt, codex, gemini, localtime, meta_ai, nvidia, openai_compat, openrouter
 from .calendar import CalendarService
 from .hub import Hub
+from .led_lights import LedLights, LightsError
 from .markets import MarketError, MarketService
 from .media import MediaError, MediaService
 from .settings_store import SettingsStore
@@ -271,6 +272,32 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "lights",
+            "description": "The house lights (an LED strip): turn them on or off, change color, brightness or effect, or "
+                           "apply a saved scene ('enciende las luces', 'apaga la luz', 'pon las luces en azul', "
+                           "'baja la luz', 'luz al 30', 'modo relax', 'pon un efecto arcoíris', 'cómo están las luces'). "
+                           "Send only what changes. Colors: a name (rojo, azul, cálido, blanco…) or #rrggbb. Saved scenes "
+                           "include Cocinar, Cena, Relax and Noche. Effects: fade_colors_slow, fade_colors_quick, "
+                           "switch_all_preset_colors, flash_all_preset_colors, strobe_rgb, blink_<color>, show_<color>…",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["on", "off", "toggle", "set", "scene", "status"],
+                               "description": "set: change color / brightness / effect (turns them on)"},
+                    "color": {"type": "string"},
+                    "brightness": {"type": "integer", "description": "0-100"},
+                    "brightness_step": {"type": "integer", "description": "-100..100: brighter (+) or dimmer (-)"},
+                    "effect": {"type": "string"},
+                    "scene": {"type": "string"},
+                    "transition": {"type": "number", "description": "fade seconds, optional"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "close_panel",
             "description": "Close what is shown full screen over the display: the market chart, a reading, the timers "
                            "screen or a full-screen video ('cierra la gráfica', 'quita eso', 'cierra eso', 'ya está'). "
@@ -425,6 +452,7 @@ class Assistant:
         self.playlists = playlists
         self.skills = skills
         self.markets = MarketService()
+        self.lights = LedLights(store)
         self._stream_failures: dict[tuple[str, str], float] = {}
         self._history: dict[str, list[dict[str, Any]]] = {}
         self.gateway_models = openai_compat.ModelCache()
@@ -451,6 +479,7 @@ class Assistant:
             "display_sleep": self._t_display_sleep,
             "night_mode": self._t_night_mode,
             "close_panel": self._t_close_panel,
+            "lights": self._t_lights,
             "save_favorite": self._t_save_favorite,
             "clear_history": self._t_clear_history,
             "create_playlist": self._t_create_playlist,
@@ -1004,6 +1033,29 @@ class Assistant:
                        "Despídete con un breve buenas noches; el micrófono se cierra enseguida.") if on else "",
             "end_conversation": on,
         }
+
+    async def lights_changed(self, state: dict[str, Any]) -> None:
+        """Every screen shows the lights as they are now."""
+        await self.hub.to_all_displays({"type": "lights", "state": state})
+
+    async def _t_lights(self, device_id: str, action: str, language: str = "en", **fields: Any) -> dict[str, Any]:
+        try:
+            if action == "status":
+                state = await self.lights.state(language)
+            elif action == "toggle":
+                state = await self.lights.toggle(language)
+            elif action in ("on", "off"):
+                extra = {k: v for k, v in fields.items() if v not in (None, "")} if action == "on" else {}
+                state = await self.lights.change({"power": action == "on", **extra}, language)
+            elif action == "scene":
+                state = await self.lights.change({"scene": fields.get("scene")}, language)
+            else:
+                state = await self.lights.change(fields, language)
+        except LightsError as exc:
+            return {"ok": False, "error": str(exc)}
+        if action != "status" and isinstance(state, dict):
+            await self.lights_changed(state)
+        return {"ok": True, "state": state}
 
     async def _t_close_panel(self, device_id: str, language: str = "en") -> dict[str, Any]:
         await self.hub.to_displays(device_id, {"type": "close_panel"})

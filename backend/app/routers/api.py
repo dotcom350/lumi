@@ -114,6 +114,48 @@ async def night(body: NightBody, _: Principal = Depends(require_device_or_admin)
     return settings.appearance.model_dump()
 
 
+class LightsBody(BaseModel):
+    power: bool | None = None
+    toggle: bool = False
+    brightness: int | None = Field(default=None, ge=0, le=100)
+    brightness_step: int | None = Field(default=None, ge=-100, le=100)
+    color: str | None = Field(default=None, max_length=40)
+    effect: str | None = Field(default=None, max_length=60)
+    scene: str | None = Field(default=None, max_length=60)
+    transition: float | None = Field(default=None, ge=0, le=3600)
+
+
+@router.get("/lights")
+async def lights_get(lang: str = "en", _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """The lights panel: whether it's set up, the state, and the effects and scenes to choose from."""
+    from ..services.led_lights import LightsError
+
+    lights = ctx().assistant.lights
+    if not await lights.configured():
+        return {"configured": False}
+    try:
+        return {"configured": True, "state": await lights.state(lang), **(await lights.options(lang))}
+    except LightsError as exc:
+        return {"configured": True, "error": str(exc)}
+
+
+@router.put("/lights")
+async def lights_put(body: LightsBody, lang: str = "en", _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    from ..services.led_lights import LightsError
+
+    a = ctx().assistant
+    try:
+        if body.toggle:
+            state = await a.lights.toggle(lang)
+        else:
+            state = await a.lights.change(body.model_dump(exclude={"toggle"}, exclude_none=True), lang)
+    except LightsError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    if isinstance(state, dict):
+        await a.lights_changed(state)
+    return {"state": state}
+
+
 @router.get("/market")
 async def market(asset: str, quote: str | None = None, range: str | None = None, compare: str | None = None,  # noqa: A002
                  focus: str | None = None, market: str | None = None, date: str | None = None,

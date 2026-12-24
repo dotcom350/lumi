@@ -22,6 +22,7 @@ from ..models import DeviceCreate, DeviceUpdate
 from ..security import hash_password, verify_password
 from ..services import chatgpt, codex, gemini, meta_ai, nvidia, openai_compat, openrouter
 from ..services.hub import AgentError, AgentUnavailable
+from ..services.led_lights import LIGHTS_SECRET
 from ..services.speech import ELEVEN_SECRET, FISH_API, FISH_MODELS, FISH_SECRET, missing_permission
 from ..services.spotify_web import SpotifyNotLinked
 
@@ -226,6 +227,11 @@ async def integrations(_: str = Depends(require_admin)) -> dict[str, Any]:
         "local_music": {"available": c.local.available, "root": str(c.local.root), "scanning": c.local.scanning, "last_scan": c.local.last_scan,
                         "tracks": (await c.db.fetchone("SELECT COUNT(*) AS n FROM local_tracks"))["n"]},  # type: ignore[index]
         "youtube": {"mode": settings.media.youtube_mode},
+        "lights": {
+            "url": settings.lights.url,
+            "has_key": await c.store.has_secret(LIGHTS_SECRET),
+            "health": await c.assistant.lights.health() if settings.lights.url else None,
+        },
     }
 
 
@@ -415,6 +421,13 @@ async def omniroute_models(url: str = "", _: str = Depends(require_admin)) -> di
 # NVIDIA build.nvidia.com --------------------------------------------------
 _NOT_CHAT = ("embed", "rerank", "retriever", "safety", "guard", "clip", "detector", "gliner", "pii", "starcoder",
              "translate", "calibration", "decider", "reward", "parse", "ocr", "whisper", "asr", "tts", "fastpitch")
+
+
+@router.put("/integrations/lights/key")
+async def set_lights_key(body: SecretBody, _: str = Depends(require_admin)) -> dict[str, Any]:
+    key = body.value.strip()
+    await ctx().store.set_secret(LIGHTS_SECRET, key or None)
+    return {"ok": True, "has_key": bool(key)}
 
 
 @router.put("/integrations/nvidia/key")

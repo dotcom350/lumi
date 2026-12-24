@@ -66,6 +66,16 @@ function targetAt(x: number, y: number): { el: HTMLElement; x: number; y: number
 
 const isRange = (el: HTMLElement): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "range";
 
+/** A fingertip resting here holds on and drags (a slider, a list, the reading's text) instead of tapping. */
+function draggableAt(x: number, y: number): boolean {
+  const t = targetAt(x, y);
+  if (t) return t.el.matches('[role="slider"]') || isRange(t.el);
+  const el = document.elementFromPoint(x, y) as HTMLElement | null;
+  if (el?.closest("[data-hand-scroll]")) return true;
+  const sc = scrollerAt(x, y);
+  return !!sc && sc !== document.scrollingElement;
+}
+
 /** Move a native range input (volume, song position) to where the hand is along it. */
 function setRange(el: HTMLInputElement, x: number) {
   const b = el.getBoundingClientRect();
@@ -259,6 +269,7 @@ export function HandControl() {
 
     const tracker = new HandTracker((hands, t) => {
       brain.anchor = anchorRef.current;
+      brain.canDrag = (fx, fy) => draggableAt(fx * innerWidth, fy * innerHeight);
       const events = brain.frame(hands, t);
       const c = brain.cursor;
       const st = useDisplay.getState();
@@ -280,7 +291,11 @@ export function HandControl() {
       // A hold being made (play / pause, back, night): a ring fills until it acts.
       const h = brain.hold;
       setHold((prev) =>
-        !h ? null : prev && prev.kind === h.kind && Math.abs(prev.progress - h.progress) < 0.02 ? prev : { ...h },
+        !h
+          ? null
+          : prev && prev.kind === h.kind && Math.abs(prev.progress - h.progress) < 0.02 && Math.abs(prev.x - h.x) < 0.003 && Math.abs(prev.y - h.y) < 0.003
+            ? prev
+            : { ...h },
       );
 
       // What a pinch would tap lights up.
@@ -555,7 +570,9 @@ export function GestureBadge() {
                   onChange={(anchor) => void setGestures({ anchor })}
                 />
                 <ul className="mt-4 space-y-1 text-xs leading-relaxed text-white/55">
-                  <li>{es ? "Un dedo arriba: apuntar. Pellizco: tocar. Pellizco y mover: desplazar textos o la línea de tiempo." : "One finger up: point. Pinch: tap. Pinch and move: scroll text or drag the timeline."}</li>
+                  <li>{es ? "Un dedo arriba: apuntar. Dejarlo quieto 1 segundo sobre algo: tocarlo (se llena un anillo en la punta)." : "One finger up: point. Rest it on something for a second: tap it (a ring fills at the fingertip)."}</li>
+                  <li>{es ? "Sobre una barra, una lista o un texto: queda agarrado, mueve el dedo para arrastrar y déjalo quieto para soltar." : "On a slider, a list or a text: it holds on; move to drag, rest to let go."}</li>
+                  <li>{es ? "Pellizco (pulgar e índice): tocar al momento. Pellizco y mover: desplazar." : "Pinch (thumb and index): tap at once. Pinch and move: scroll."}</li>
                   <li>{es ? "Saludar con la mano: Nova te escucha." : "Wave your hand: Nova listens."}</li>
                   <li>{es ? "Mano abierta quieta unos 3 segundos (se llena un anillo): pausa o reproduce. Deslizar: siguiente o anterior." : "Open hand held still about 3 seconds (a ring fills): pause or play. Swipe: next or previous."}</li>
                   <li>{es ? "Pulgar arriba o abajo: volumen. Dos manos abiertas 3 segundos: pausa todo." : "Thumb up or down: volume. Both hands open for 3 seconds: pause all."}</li>
@@ -573,6 +590,7 @@ export function GestureBadge() {
 /** The ring that fills while a hand holds a gesture; at full it acts (and bursts away). */
 function HoldRing({ hold, es }: { hold: HoldState; es: boolean }) {
   const playing = useDisplay((s) => mediaPlaying(s.media));
+  if (hold.kind === "press" || hold.kind === "drag") return <PressRing hold={hold} />;
   const R = 44;
   const C = 2 * Math.PI * R;
   const icon =
@@ -622,6 +640,40 @@ function HoldRing({ hold, es }: { hold: HoldState; es: boolean }) {
         <span className="text-white [&>svg]:h-9 [&>svg]:w-9">{icon}</span>
       </div>
       <span className="mt-2 rounded-full bg-black/35 px-3 py-1 text-sm text-white/90 backdrop-blur-xl">{label}</span>
+    </motion.div>
+  );
+}
+
+/** Around the fingertip: fills while it rests (a press at full), glows while holding on to drag. */
+function PressRing({ hold }: { hold: HoldState }) {
+  const R = 26;
+  const C = 2 * Math.PI * R;
+  const drag = hold.kind === "drag";
+  return (
+    <motion.div
+      className="pointer-events-none fixed z-[81]"
+      style={{ left: hold.x * innerWidth, top: hold.y * innerHeight, x: "-50%", y: "-50%" }}
+      initial={{ opacity: 0, scale: 0.6 }}
+      animate={{ opacity: 1, scale: drag ? 0.85 : 1 }}
+      exit={{ opacity: 0, scale: hold.progress > 0.9 ? 1.6 : 0.7 }}
+      transition={{ type: "spring", stiffness: 420, damping: 28 }}
+      aria-hidden
+    >
+      <svg className="h-16 w-16 -rotate-90" viewBox="0 0 64 64">
+        <circle cx="32" cy="32" r={R} fill={drag ? "rgba(125,211,252,0.18)" : "none"} stroke="rgba(255,255,255,0.22)" strokeWidth="3" />
+        <circle
+          cx="32"
+          cy="32"
+          r={R}
+          fill="none"
+          stroke={drag ? "#e0f2fe" : "#7dd3fc"}
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeDasharray={C}
+          strokeDashoffset={C * (1 - Math.min(1, hold.progress))}
+          style={{ transition: "stroke-dashoffset 90ms linear", filter: "drop-shadow(0 0 5px rgba(140,210,255,0.95))" }}
+        />
+      </svg>
     </motion.div>
   );
 }

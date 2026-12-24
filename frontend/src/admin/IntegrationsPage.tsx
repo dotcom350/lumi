@@ -23,6 +23,7 @@ interface IntegrationStatus {
   stt: string;
   local_music: { available: boolean; root: string; scanning: boolean; last_scan: number | null; tracks: number };
   youtube: { mode: string };
+  lights?: { url: string; has_key: boolean; health: { status?: string; strip?: string; error?: string } | null };
 }
 
 export function IntegrationsPage() {
@@ -104,6 +105,8 @@ export function IntegrationsPage() {
       <OmniRouteGroup status={status} onChange={refresh} />
 
       <MetaGroup status={status} onChange={refresh} />
+
+      <LightsGroup status={status} url={settings.lights?.url ?? ""} onUrl={(url) => update("lights", { url })} onChange={refresh} />
 
       <VoiceGroup status={status} onChange={refresh} />
 
@@ -1246,6 +1249,41 @@ function VoiceGroup({ status, onChange }: { status: IntegrationStatus | null; on
             </Button>
           ))}
         </div>
+      </Row>
+    </Group>
+  );
+}
+
+function LightsGroup({ status, url, onUrl, onChange }: { status: IntegrationStatus | null; url: string; onUrl: (url: string) => unknown; onChange: () => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const h = status?.lights?.health;
+  const value = draft ?? url;
+  return (
+    <Group
+      title="Lights"
+      footer="The LED Lights API on your network (for example http://10.0.0.182:8765). Nova can then turn the lights on and off, change color, brightness, effects and scenes, and the display gets a lights button. The key is stored encrypted."
+    >
+      <Row label="Server" hint={!url ? "Not set up" : h ? (h.status === "ok" ? `Connected · strip ${h.strip ?? "ok"}` : `Not reachable: ${h.error ?? h.status ?? "unknown"}`) : "…"}>
+        <form
+          className="flex gap-2"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await onUrl(value.trim());
+            setDraft(null);
+            setTimeout(onChange, 300);
+          }}
+        >
+          <Input className="w-64" placeholder="http://10.0.0.182:8765" value={value} onChange={(e) => setDraft(e.target.value)} />
+          <Button size="sm" type="submit" disabled={draft == null || draft.trim() === url}>
+            Save
+          </Button>
+        </form>
+      </Row>
+      <Row label="API key" hint={h?.status === "ok" ? <StatusDot ok label={status?.lights?.has_key ? "Key saved" : "No key"} /> : undefined}>
+        <SecretInput
+          placeholder={status?.lights?.has_key ? "Key saved (enter to replace)" : "API key"}
+          onSave={(val) => adminApi.put("/api/admin/integrations/lights/key", { value: val }).then(onChange)}
+        />
       </Row>
     </Group>
   );

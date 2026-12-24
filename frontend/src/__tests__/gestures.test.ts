@@ -75,6 +75,34 @@ describe("gestures", () => {
     expect(run(g, () => [hand(POINT, { dy: -0.375 })], 1250, 1400)).not.toContain("click");
   });
 
+  it("resting the fingertip a second taps, once, until it moves on", () => {
+    const g = new GestureInterpreter();
+    expect(run(g, () => [hand(POINT)], 0, 900)).toEqual([]);
+    expect(g.hold?.kind).toBe("press");
+    expect(run(g, () => [hand(POINT)], 950, 3000)).toEqual(["click"]);
+    // moved somewhere else and resting again: another tap
+    expect(run(g, () => [hand(POINT, { dx: 0.1 })], 3050, 4600)).toEqual(["click"]);
+  });
+
+  it("resting on something that drags holds on: it follows the finger, and lets go when it rests", () => {
+    const g = new GestureInterpreter();
+    g.canDrag = () => true;
+    run(g, () => [hand(POINT)], 0, 1400);
+    expect(g.cursor.pressing).toBe(true);
+    const moving = run(g, (t) => [hand(POINT, { dy: -(t - 1450) / 3000 })], 1450, 2050);
+    expect(moving.length).toBeGreaterThan(3);
+    expect(moving.every((e) => e === "scroll")).toBe(true);
+    expect(run(g, () => [hand(POINT, { dy: -0.2 })], 2100, 3000)).not.toContain("click");
+    expect(g.cursor.pressing).toBe(false);
+  });
+
+  it("letting go of a pinch taps even if the hand stops reading as pointing", () => {
+    const g = new GestureInterpreter();
+    run(g, () => [hand(POINT)], 0, 300);
+    run(g, () => [hand(POINT, { thumb: "pinch" })], 350, 600);
+    expect(run(g, () => [hand([false, false, false, false])], 650, 900)).toContain("click");
+  });
+
   it("two fingers scroll", () => {
     const g = new GestureInterpreter();
     const events = run(g, (t) => [hand(TWO, { dy: -t / 4000 })], 0, 800);

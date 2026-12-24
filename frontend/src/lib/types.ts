@@ -89,6 +89,9 @@ export interface Settings {
     youtube_mode: "embed" | "direct" | "native";
     spotify_device_name: string;
   };
+  lights?: {
+    url: string;
+  };
 }
 
 export interface DeviceConfig {

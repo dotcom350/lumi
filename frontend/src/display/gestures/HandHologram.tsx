@@ -41,7 +41,8 @@ const RADII: [number, number][] = [
 ];
 const PALM = [0, 1, 2, 5, 9, 13, 17];
 const TIPS = [4, 8, 12, 16, 20];
-const MAX_PARTICLES = 220;
+const MAX_PARTICLES = 420;
+const FOREARM = -0.95; // the forearm drawn below the wrist, in wrist-to-knuckle lengths (it fades out)
 
 // Pass 1: the hand as one solid volume (depth tested, so no inner edges): r = inside, g = how much
 // the surface turns away (for the glass shading), b = which part (finger, joint, palm) for creases.
@@ -147,7 +148,7 @@ const poly = (pts: P2[]) => "M" + pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFix
  * The hand seen from behind, flat on the screen: its silhouette (for the frosted glass behind the
  * hologram) and the details of the back of a hand: nails, knuckles, the tendons and the wrist.
  */
-export function backOfHand(hand: HoloHand): { shape: string; nails: string; lines: string } {
+export function backOfHand(hand: HoloHand): { shape: string; nails: string; lines: string; fade: [P2, P2] } {
   const p = hand.pts.map((q): P2 => [q.x, q.y]);
   const d3 = (a: number, b: number) => Math.hypot(hand.pts[a].x - hand.pts[b].x, hand.pts[a].y - hand.pts[b].y, hand.pts[a].z - hand.pts[b].z);
   const size = Math.max(20, d3(0, 9));
@@ -161,8 +162,8 @@ export function backOfHand(hand: HoloHand): { shape: string; nails: string; line
   capsule(p[0], p[1], 0.2 * size, 0.18 * size);
   shapes.push(hull(PALM.flatMap((i) => disc(p[i], (i === 0 ? 0.08 : 0.03) * size, 10))));
   // the wrist, going on past the bottom of the hand
-  const wrist = lerp(p[0], p[9], -0.42);
-  capsule(p[0], wrist, 0.3 * size, 0.27 * size);
+  const wrist = lerp(p[0], p[9], FOREARM);
+  // the frosted glass stops at the wrist (a blur can't fade out): the forearm below is only light
 
   // nails: on the last bone of each finger, on its back
   let nails = "";
@@ -171,6 +172,10 @@ export function backOfHand(hand: HoloHand): { shape: string; nails: string; line
     const b = p[chain[3]];
     const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (len < 4) return; // finger pointing at the screen: its nail is hidden
+    // a curled finger is folded under the hand: from behind its nail doesn't show
+    if (d3(chain[3], 0) < d3(chain[1], 0) * 1.08) return;
+    const flat = (i: number) => Math.hypot(p[i][0] - p[0][0], p[i][1] - p[0][1]);
+    if (flat(chain[3]) < flat(chain[0]) * 1.2) return; // folded towards the camera: tip over the knuckle
     const ux = (b[0] - a[0]) / len;
     const uy = (b[1] - a[1]) / len;
     const w = RADII[f][1] * size * 0.62;
@@ -203,10 +208,30 @@ export function backOfHand(hand: HoloHand): { shape: string; nails: string; line
     lines += `M${(c[0] - nx * r).toFixed(1)} ${(c[1] - ny * r).toFixed(1)}Q${(c[0] + ((next[0] - p[k][0]) / len) * r * 0.9).toFixed(1)} ${(c[1] + ((next[1] - p[k][1]) / len) * r * 0.9).toFixed(1)} ${(c[0] + nx * r).toFixed(1)} ${(c[1] + ny * r).toFixed(1)}`;
   }
   // the wrist bone bump
-  const wn = lerp(p[0], wrist, 0.35);
+  const wn = lerp(p[0], wrist, 0.15);
   lines += `M${(wn[0] - 0.12 * size).toFixed(1)} ${wn[1].toFixed(1)}h${(0.06 * size).toFixed(1)}`;
 
-  return { shape: shapes.map(poly).join(""), nails, lines };
+  return { shape: shapes.map(poly).join(""), nails, lines, fade: [wrist, lerp(p[0], p[9], 0.05)] };
+}
+
+/**
+ * The CSS mask that dissolves each forearm: clear at its far end, solid from the wrist up (a
+ * linear gradient along the arm; several hands intersect).
+ */
+export function fadeMask(fades: [P2, P2][], w: number, h: number): string {
+  return fades
+    .map(([from, to]) => {
+      const len = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
+      const dx = (to[0] - from[0]) / len;
+      const dy = (to[1] - from[1]) / len;
+      const angle = Math.atan2(dx, -dy); // CSS: 0 points up, clockwise
+      const line = Math.abs(w * Math.sin(angle)) + Math.abs(h * Math.cos(angle));
+      const sx = w / 2 - (dx * line) / 2;
+      const sy = h / 2 - (dy * line) / 2;
+      const at = (q: P2) => (q[0] - sx) * dx + (q[1] - sy) * dy;
+      return `linear-gradient(${angle.toFixed(4)}rad, transparent ${at(from).toFixed(0)}px, rgba(0,0,0,0.35) ${((at(from) * 0.45 + at(to) * 0.55)).toFixed(0)}px, black ${at(to).toFixed(0)}px)`;
+    })
+    .join(", ");
 }
 
 /** One drawn hand: a tapered tube per finger bone, a sphere per joint, a solid palm. */
@@ -246,11 +271,11 @@ class HandMesh {
     this.group.add(root);
     this.bones.push({ mesh: root, a: 0, b: 1, r0: 0.2, r1: 0.18 });
     // the wrist, past the bottom of the hand (point 21, made up in update)
-    const wristGeo = new THREE.CylinderGeometry(0.9, 1, 1, 20, 1, true);
+    const wristGeo = new THREE.CylinderGeometry(1.24, 1, 1, 20, 1, true);
     wristGeo.translate(0, 0.5, 0);
     const wrist = new THREE.Mesh(wristGeo, mats.palm);
     this.group.add(wrist);
-    this.bones.push({ mesh: wrist, a: 0, b: 21, r0: 0.3, r1: 0.27 });
+    this.bones.push({ mesh: wrist, a: 0, b: 21, r0: 0.25, r1: 0.31 });
 
     this.palm = new THREE.Mesh(new THREE.BufferGeometry(), mats.palm);
     this.group.add(this.palm);
@@ -260,9 +285,11 @@ class HandMesh {
   }
 
   update(hand: HoloHand) {
-    const p = hand.pts.map((q) => new THREE.Vector3(q.x, -q.y, -q.z));
+    // Seen from behind the hand (as you see your own): what is nearer the camera is farther from
+    // you, so fingers folded towards the camera go behind the back of the hand.
+    const p = hand.pts.map((q) => new THREE.Vector3(q.x, -q.y, q.z));
     const size = Math.max(20, p[0].distanceTo(p[9]));
-    p[21] = p[0].clone().lerp(p[9], -0.42);
+    p[21] = p[0].clone().lerp(p[9], FOREARM);
     const up = new THREE.Vector3(0, 1, 0);
     for (const b of this.bones) {
       const a = p[b.a];
@@ -407,6 +434,15 @@ export default function HandHologram({ source, dim }: { source: HoloSource; dim:
     let last = performance.now();
     let raf = 0;
     let alive = 0;
+    // a speck coming off the forearm: it drifts on down the arm and a little sideways
+    const dust = (at: THREE.Vector3, down: THREE.Vector3, size: number) => {
+      const i = next++ % MAX_PARTICLES;
+      pos.set([at.x, at.y, at.z], i * 3);
+      const v = size * (0.15 + Math.random() * 0.35);
+      vel.set([down.x * v + (Math.random() - 0.5) * size * 0.25, down.y * v + (Math.random() - 0.5) * size * 0.25, 0], i * 3);
+      life[i] = 0.5 + Math.random() * 0.8;
+    };
+
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
       const dt = Math.min(0.05, (now - last) / 1000);
@@ -428,12 +464,32 @@ export default function HandHologram({ source, dim }: { source: HoloSource; dim:
           lines.setAttribute("d", backs.map((b) => b.lines).join(""));
           svg.current.style.opacity = dimRef.current ? "0.45" : "1";
         }
+        // Each layer fades on its own (a mask on their container would stop the glass from blurring
+        // what is behind the hologram).
+        const mask = backs.length ? fadeMask(backs.map((b) => b.fade), innerWidth, innerHeight) : "none";
+        for (const el of [glass.current, host.current, svg.current]) {
+          if (!el) continue;
+          const st = el.style as CSSStyleDeclaration & { webkitMaskImage: string; webkitMaskComposite: string };
+          st.maskImage = mask;
+          st.webkitMaskImage = mask;
+          st.maskComposite = "intersect";
+          st.webkitMaskComposite = "source-in";
+        }
         hands.forEach((mesh, i) => {
           const h = latest[i];
           mesh.show(!!h);
           if (!h) return;
           const p = mesh.update(h);
           for (const t of TIPS) if (Math.random() < 0.35) emit(p[t], 1, 18);
+          // the forearm dissolving into light: specks drifting off along it and away
+          const size = p[0].distanceTo(p[9]);
+          for (let k = 0; k < 3; k++) {
+            const along = 0.15 + Math.random() * 0.6;
+            const at = p[0].clone().lerp(p[21], along);
+            const side = new THREE.Vector3(p[9].y - p[0].y, p[0].x - p[9].x, 0).normalize();
+            at.addScaledVector(side, (Math.random() * 2 - 1) * 0.32 * size);
+            dust(at, p[21].clone().sub(p[0]).normalize(), size);
+          }
           const pinched = h.pinch > 0.8;
           if (pinched && !wasPinched[i]) emit(p[8], 26, 110);
           wasPinched[i] = pinched;
