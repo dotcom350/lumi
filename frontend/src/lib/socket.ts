@@ -7,6 +7,9 @@ export class RealtimeSocket {
   private timer: number | undefined;
   private heartbeat: number | undefined;
   private stopped = false;
+  private opening: number | undefined;
+  private attempts = 0;
+  private reported = 0;
 
   constructor(
     private url: () => string,
@@ -26,6 +29,7 @@ export class RealtimeSocket {
     window.removeEventListener("online", this.kick);
     document.removeEventListener("visibilitychange", this.kick);
     clearTimeout(this.timer);
+    clearTimeout(this.opening);
     clearInterval(this.heartbeat);
     this.ws?.close();
   }
@@ -45,9 +49,33 @@ export class RealtimeSocket {
   private connect() {
     if (this.stopped) return;
     this.onStatus("connecting");
-    const ws = new WebSocket(this.url());
+    this.attempts++;
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.url());
+    } catch (e) {
+      report("ws-throw", { attempts: this.attempts, error: String(e) });
+      this.timer = window.setTimeout(() => this.connect(), 5_000);
+      return;
+    }
     this.ws = ws;
+    // A connection attempt that never opens nor fails would leave the display waiting forever.
+    clearTimeout(this.opening);
+    this.opening = window.setTimeout(() => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.CONNECTING) return;
+      if (this.reported < 5) {
+        this.reported++;
+        report("ws-stuck", { attempts: this.attempts, state: ws.readyState });
+      }
+      ws.onclose = null;
+      ws.close();
+      this.ws = null;
+      this.timer = window.setTimeout(() => this.connect(), 1_000);
+    }, OPEN_TIMEOUT_MS);
     ws.onopen = () => {
+      clearTimeout(this.opening);
+      if (this.attempts > 1) report("ws-open", { attempts: this.attempts });
+      this.attempts = 0;
       this.retry = 0;
       this.onStatus("open");
       clearInterval(this.heartbeat);
@@ -61,7 +89,12 @@ export class RealtimeSocket {
       }
     };
     ws.onclose = (ev) => {
+      clearTimeout(this.opening);
       clearInterval(this.heartbeat);
+      if (this.attempts >= 3 && this.reported < 5) {
+        this.reported++;
+        report("ws-closed", { attempts: this.attempts, code: ev.code });
+      }
       if (this.stopped) return;
       if (ev.code === 4401) {
         this.onStatus("unauthorized");
@@ -71,6 +104,28 @@ export class RealtimeSocket {
       const delay = Math.min(30_000, 500 * 2 ** this.retry++) * (0.75 + Math.random() * 0.5);
       this.timer = window.setTimeout(() => this.connect(), delay);
     };
+  }
+}
+
+const OPEN_TIMEOUT_MS = 10_000;
+
+/**
+ * Tell the server that the live connection fails, by the one path that still works then: a plain
+ * page request, which the web server logs (GET /?lumi-diag=...). Never throws.
+ */
+export function report(event: string, data: Record<string, unknown> = {}): void {
+  try {
+    const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    const q = new URLSearchParams({
+      "lumi-diag": event,
+      ...Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)])),
+      proto: nav?.nextHopProtocol ?? "",
+      online: String(navigator.onLine),
+      visible: document.visibilityState,
+    });
+    void fetch(`/?${q}`, { cache: "no-store" }).catch(() => {});
+  } catch {
+    /* diagnostics only */
   }
 }
 
