@@ -75,6 +75,9 @@ TEXT = {
         "no_timers": "No hay alarmas ni temporizadores.", "alarm_at": "Alarma {label}· {t}", "timer_left": "Temporizador {label}· quedan {m}",
         "no_skills": "No hay skills activas. Agrégalas en Lumi Admin > Skills.", "skills_title": "Skills · elige una",
         "canceled": "Cancelado.", "night_title": "Modo noche: la pantalla se oscurece y el micrófono descansa.",
+        "displays": "Pantallas", "online": "conectada", "offline": "desconectada",
+        "guard_on": "Modo anti-intrusos: activado", "guard_off": "Modo anti-intrusos: desactivado",
+        "intruder": "Intruso · {camera}", "warned": "Las pantallas le ordenaron salir (en inglés).",
         "help": ("Esto es lo que puedo hacer:\n\n"
                  "/menu · el panel de control\n/camaras · fotos de las cámaras\n/luces · encender, apagar, colores y escenas\n"
                  "/musica · buscar, reproducir, pausar, volumen\n/alarmas · alarmas y temporizadores\n/skills · tus skills\n"
@@ -115,6 +118,9 @@ TEXT = {
         "no_timers": "No alarms or timers.", "alarm_at": "Alarm {label}· {t}", "timer_left": "Timer {label}· {m} left",
         "no_skills": "No skills are on. Add them in Lumi Admin > Skills.", "skills_title": "Skills · pick one",
         "canceled": "Canceled.", "night_title": "Night mode: the screen goes dark and the microphone rests.",
+        "displays": "Displays", "online": "connected", "offline": "offline",
+        "guard_on": "Anti-intruder mode: on", "guard_off": "Anti-intruder mode: off",
+        "intruder": "Intruder · {camera}", "warned": "The displays told them to leave.",
         "help": ("Here is what I can do:\n\n"
                  "/menu · the control panel\n/camaras · camera photos\n/luces · lights on, off, colors and scenes\n"
                  "/musica · search, play, pause, volume\n/alarmas · alarms and timers\n/skills · your skills\n"
@@ -220,11 +226,20 @@ class TelegramBot:
         return TEXT[await self._lang()]
 
     async def _device(self) -> str:
+        """The display the bot acts on by default: the chosen one, else one that is connected."""
         s = await self.a.store.get()
-        if s.telegram.device_id:
-            return s.telegram.device_id
         devices = await self.a.hub.list_devices()
-        return devices[0].id if devices else ""
+        if s.telegram.device_id and any(d.id == s.telegram.device_id for d in devices):
+            return s.telegram.device_id
+        online = [d for d in devices if d.online]
+        return (online or devices)[0].id if devices else ""
+
+    async def _music_device(self) -> str:
+        """Where music buttons act: the display that is playing (or the default one)."""
+        return await self.a._playback_target(await self._device(), None)
+
+    async def _names(self) -> dict[str, str]:
+        return {d.id: d.name for d in await self.a.hub.list_devices()}
 
     async def _now_text(self, ts: float | None = None) -> str:
         settings = await self.a.store.get()
@@ -277,7 +292,10 @@ class TelegramBot:
             return
         T = TEXT[s.language]
         what = ", ".join(alert["labels_es"] if s.language == "es" else alert["labels"])
-        caption = f"{T['alert'].format(camera=alert['camera'])}\n{T['seen'].format(what=what)}\n{T['at'].format(t=await self._now_text(alert['at']))}"
+        title = T["intruder" if alert.get("guard") else "alert"].format(camera=alert["camera"])
+        caption = f"{title}\n{T['seen'].format(what=what)}\n{T['at'].format(t=await self._now_text(alert['at']))}"
+        if alert.get("guard"):
+            caption += f"\n{T['warned']}"
         markup = kb([[(T["photo_now"], f"cam:{alert['camera_id']}"), (T["what"], f"look:{alert['camera_id']}")],
                      [(T["mute1"], "mute:1"), (T["alerts"], "alerts")]])
         for chat in s.chats:
@@ -400,7 +418,7 @@ class TelegramBot:
         try:
             s = (await self.a.store.get()).telegram
             out = await self.a.handle_text(device, text, language=await self._lang(), speak=False,
-                                           prefer="chatgpt" if s.ai == "gpt" else None)
+                                           prefer="chatgpt" if s.ai == "gpt" else None, via="telegram")
             reply = (out.get("reply") or "").strip() or "OK"
         except Exception as e:  # noqa: BLE001
             reply = T["error"].format(e=e)
@@ -432,13 +450,20 @@ class TelegramBot:
             except LightsError:
                 lights = T["lights_na"]
             lines.append(f"{T['lights']}: {lights}")
-        np = self.a.media.now_playing(await self._device())
-        if np and np.get("title"):
-            state = T["paused"] if np.get("status") == "paused" else T["playing"]
-            artist = f" · {np['artist']}" if np.get("artist") else ""
-            lines.append(f"{T['music']}: {state} · {np['title']}{artist}")
-        else:
+        devices = await self.a.hub.list_devices()
+        playing_any = False
+        for d in devices:
+            np = self.a.media.now_playing(d.id)
+            if np and np.get("title"):
+                playing_any = True
+                state = T["paused"] if np.get("status") == "paused" else T["playing"]
+                artist = f" · {np['artist']}" if np.get("artist") else ""
+                lines.append(f"{T['music']} ({d.name}): {state} · {np['title']}{artist}")
+        if not playing_any:
             lines.append(f"{T['music']}: {T['nothing_playing']}")
+        if devices:
+            on = T["online"]
+            lines.append(f"{T['displays']}: " + ", ".join(f"{d.name} ({on if d.online else T['offline']})" for d in devices))
         cams = [c for c in settings.cameras.items if c.get("enabled", True)]
         if cams:
             lines.append(f"{T['cameras']}: {', '.join(c['name'] for c in cams)}")
@@ -555,10 +580,12 @@ class TelegramBot:
 
     async def music_menu(self, chat_id: int, message_id: int | None = None, note: str = "") -> None:
         T = await self._t()
-        np = self.a.media.now_playing(await self._device())
+        device = await self._music_device()
+        where = (await self._names()).get(device, "")
+        np = self.a.media.now_playing(device)
         if np and np.get("title"):
             state = T["paused"] if np.get("status") == "paused" else T["playing"]
-            text = f"{T['music']}: {state}\n{np['title']}" + (f"\n{np['artist']}" if np.get("artist") else "")
+            text = f"{T['music']} · {where}: {state}\n{np['title']}" + (f"\n{np['artist']}" if np.get("artist") else "")
             playing = np.get("status") != "paused"
         else:
             text, playing = f"{T['music']}: {T['nothing_playing']}", False
@@ -580,6 +607,7 @@ class TelegramBot:
         rows = [[(T["cam_alerts_on" if c.get("alerts") else "cam_alerts_off"].format(name=c["name"]), f"a:cam:{c['id']}")]
                 for c in s.cameras.items if c.get("enabled", True)]
         rows.append([(T["mute1"], "mute:1"), (T["mute8"], "mute:8"), (T["resume"], "mute:0")])
+        rows.append([(T["guard_on" if s.cameras.guard else "guard_off"], "guard")])
         rows.append([(T["menu"], "menu")])
         if message_id:
             await self.edit(chat_id, message_id, text, kb(rows))
@@ -700,7 +728,7 @@ class TelegramBot:
             elif head == "music":
                 await self.music_menu(chat_id, target)
             elif head == "m":
-                device = await self._device()
+                device = await self._music_device()
                 if rest.startswith("vol:"):
                     out = await self.a.run_tool(device, "set_volume", {"change": int(rest[4:])}, lang)
                 else:
@@ -774,6 +802,12 @@ class TelegramBot:
                         c["alerts"] = not c.get("alerts")
                         c.setdefault("alert_labels", ["person"])
                 await self.a.store.update({"cameras": {"items": items}})
+                await self.alerts_menu(chat_id, target)
+            elif head == "guard":
+                s = await self.a.store.get()
+                await self.a.store.update({"cameras": {"guard": not s.cameras.guard}})
+                if s.cameras.guard:
+                    await self.a.camera_alerts.stop_police_lights()
                 await self.alerts_menu(chat_id, target)
             elif head == "mute":
                 hours = int(rest or 0)

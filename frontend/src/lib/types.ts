@@ -98,6 +98,10 @@ export interface Settings {
     min_score?: number;
     alert_cooldown_s?: number;
     alerts_muted_until?: number;
+    guard?: boolean;
+    guard_message?: string;
+    guard_repeat_s?: number;
+    guard_lights?: boolean;
   };
   telegram?: {
     enabled: boolean;

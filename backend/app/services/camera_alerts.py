@@ -31,6 +31,12 @@ log = logging.getLogger("lumi.alerts")
 CHECK_EVERY_S = 0.9
 CONFIRM_FRAMES = 2
 KEEP_ALERTS = 40
+FLASH_STEPS = 98  # 0.4 s each, about 40 s (the lights API takes 100 steps at most)
+GUARD_LINES = [
+    "Hey! What are you doing here? I can see you. Get out of here right now. I'm calling the police.",
+    "I can see you. You are being recorded. Leave now. The police are on their way.",
+    "Warning! You are on private property and I am watching you. Get out of here as fast as you can. I'm calling the police.",
+]
 KEEP_EVENTS = 40  # per camera: what appeared, for the detection view
 GONE_AFTER_S = 20  # a thing unseen this long and seen again is a new event
 
@@ -39,6 +45,10 @@ class CameraAlerts:
     def __init__(self, assistant: Assistant) -> None:
         self.a = assistant
         self.recent: deque[dict[str, Any]] = deque(maxlen=KEEP_ALERTS)
+        self._last_warning: dict[str, float] = {}
+        self._warnings = 0
+        self._flash_until = 0.0
+        self._restore: dict[str, Any] = {"power": False}
         self.latest: dict[str, tuple[float, float, list[dict[str, Any]]]] = {}  # camera -> (frame time, checked at, found)
         self._tasks: dict[str, asyncio.Task] = {}
         self._last_alert: dict[str, float] = {}
@@ -61,7 +71,8 @@ class CameraAlerts:
         """Keep one watcher per camera with alerts on (cameras come and go in the Admin)."""
         while True:
             try:
-                wanted = {c["id"] for c in await self.a.cameras.items() if c.get("enabled", True) and c.get("alerts")}
+                guard = (await self.a.store.get()).cameras.guard
+                wanted = {c["id"] for c in await self.a.cameras.items() if c.get("enabled", True) and (c.get("alerts") or guard)}
                 if not self.a.detector.available:
                     wanted = set()
                 for cid in list(self._tasks):
@@ -84,7 +95,7 @@ class CameraAlerts:
             return
         feed.viewers += 1
         feed.start()
-        streak = 0
+        streak = guard_streak = 0
         last_frame = 0.0
         try:
             while True:
@@ -107,10 +118,16 @@ class CameraAlerts:
                     continue
                 self.latest[camera_id] = (last_frame, time.monotonic(), found)
                 await self.note(camera_id, jpg, found)
-                wanted = set(cam.get("alert_labels") or ["person"])
+                now = time.time()
+                people = [f for f in found if f["label"] == "person"]
+                guard_streak = guard_streak + 1 if people else 0
+                if (settings.cameras.guard and guard_streak >= CONFIRM_FRAMES
+                        and now - self._last_warning.get(camera_id, 0) >= settings.cameras.guard_repeat_s):
+                    self._last_warning[camera_id] = now
+                    asyncio.create_task(self.warn_intruder(cam, jpg, people))
+                wanted = set(cam.get("alert_labels") or ["person"]) if cam.get("alerts") else set()
                 hits = [f for f in found if f["label"] in wanted]
                 streak = streak + 1 if hits else 0
-                now = time.time()
                 if (streak >= CONFIRM_FRAMES
                         and now - self._last_alert.get(camera_id, 0) >= settings.cameras.alert_cooldown_s
                         and now >= settings.cameras.alerts_muted_until):
@@ -171,7 +188,68 @@ class CameraAlerts:
         return next((e["jpg"] for e in self.events.get(camera_id, []) if e["id"] == event_id and e["jpg"]), None)
 
     # ---------------------------------------------------------------- alerting
-    async def alert(self, cam: dict[str, Any], jpg: bytes, hits: list[dict[str, Any]]) -> dict[str, Any]:
+    async def warn_intruder(self, cam: dict[str, Any], jpg: bytes, people: list[dict[str, Any]]) -> str:
+        """Anti-intruder mode: every display tells the person, out loud and in English, to leave."""
+        settings = await self.a.store.get()
+        text = settings.cameras.guard_message.strip() or GUARD_LINES[self._warnings % len(GUARD_LINES)]
+        self._warnings += 1
+        log.warning("anti-intruder: person on %s, warning out loud", cam["name"])
+        msg: dict[str, Any] = {"type": "say", "text": text, "tone": "error"}
+        try:
+            clip = await self.a.speech.synthesize(text, "en", settings)
+            msg["audio_url"] = f"/api/assistant/clips/{clip.id}"
+        except Exception as e:  # noqa: BLE001 - still shown on screen
+            log.warning("anti-intruder voice failed: %s", e)
+        with contextlib.suppress(Exception):
+            await self.a.hub.to_all_displays(msg)
+        if settings.cameras.guard_lights:
+            await self.police_lights()
+        # The owner sees who it was, once per alert cooldown (not every warning)
+        now = time.time()
+        if now - self._last_alert.get(cam["id"], 0) >= settings.cameras.alert_cooldown_s:
+            self._last_alert[cam["id"]] = now
+            await self.alert(cam, jpg, people, guard=True)
+        return text
+
+    async def police_lights(self) -> bool:
+        """Red and blue flashes for about 40 s, then the lights go back to how they were."""
+        lights = self.a.lights
+        try:
+            if not await lights.configured():
+                return False
+            now = time.monotonic()
+            if now >= self._flash_until:  # not flashing yet: remember how they were
+                st = await lights.state()
+                before = st if isinstance(st, dict) else {}
+                if before.get("power") is False:
+                    self._restore = {"power": False}
+                elif before.get("effect"):
+                    self._restore = {"effect": before["effect"], "brightness": before.get("brightness")}
+                elif before.get("color"):
+                    self._restore = {"color": before["color"], "brightness": before.get("brightness")}
+                else:
+                    self._restore = {"power": False}
+            steps: list[dict[str, Any]] = [{"power": True, "color": "red", "brightness": 100, "seconds": 0.4}]
+            for i in range(1, FLASH_STEPS):
+                steps.append({"color": "blue" if i % 2 else "red", "seconds": 0.4})
+            steps.append({**self._restore, "seconds": 0.1})
+            await lights.sequence(steps)
+            self._flash_until = now + FLASH_STEPS * 0.4
+            return True
+        except Exception as e:  # noqa: BLE001 - the voice warning matters more
+            log.warning("anti-intruder lights failed: %s", e)
+            return False
+
+    async def stop_police_lights(self) -> None:
+        """The mode was turned off while flashing: stop now and put the lights back."""
+        if time.monotonic() >= self._flash_until:
+            return
+        self._flash_until = 0.0
+        with contextlib.suppress(Exception):
+            await self.a.lights.stop_sequence()
+            await self.a.lights.change(self._restore)
+
+    async def alert(self, cam: dict[str, Any], jpg: bytes, hits: list[dict[str, Any]], guard: bool = False) -> dict[str, Any]:
         settings = await self.a.store.get()
         spanish = settings.telegram.language == "es" or settings.general.language == "es"
         photo = await asyncio.to_thread(draw, jpg, hits, spanish)
@@ -184,6 +262,7 @@ class CameraAlerts:
             "labels_es": [label_es(x) for x in labels],
             "score": max(h["score"] for h in hits),
             "at": time.time(),
+            "guard": guard,
         }
         self.recent.appendleft({**alert, "jpg": photo})
         log.info("camera alert on %s: %s", cam["name"], ", ".join(labels))

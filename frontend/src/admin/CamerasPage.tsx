@@ -1,4 +1,4 @@
-import { BellRing, Cctv, Check, Eye, EyeOff, Loader2, Move, Pencil, Plus, ScanSearch, Search, Send, Trash2, Volume2, X } from "lucide-react";
+import { BellRing, Cctv, Check, Eye, EyeOff, Loader2, Move, Pencil, Plus, ScanSearch, Search, Send, ShieldAlert, Trash2, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -529,6 +529,7 @@ export function CamerasPage() {
               Paste the camera's address above. With ONVIF, Lumi finds the video, the qualities and the movement controls by itself.
             </div>
           )}
+          {cams.length > 0 && <GuardGroup />}
           {cams.length > 0 && <DetectionGroup />}
           {cams.length > 0 && <RecentAlerts />}
           {cams.length > 0 && (
@@ -583,6 +584,61 @@ function DetectionGroup() {
           </Button>
         </div>
       )}
+    </Group>
+  );
+}
+
+/** Anti-intruder mode: a person on a camera hears every display order them out, in English. */
+function GuardGroup() {
+  const { settings, update } = useSettings();
+  const c = settings?.cameras;
+  const [message, setMessage] = useState<string | null>(null);
+  if (!c) return null;
+  return (
+    <Group
+      title="Anti-intruder mode"
+      footer="While it is on, every camera is watched. When a person appears, all displays say out loud, in English, that they are being watched, to leave right now and that the police are being called. You get the photo on Telegram. Turn it on when nobody is home: anyone at home who walks in front of a camera will hear it too."
+    >
+      <div className="flex items-center justify-between gap-3 px-4 py-3">
+        <div className="flex items-center gap-3">
+          <ShieldAlert className={cn("size-5", c.guard ? "text-red-500" : "text-muted-foreground")} />
+          <div>
+            <div className="text-sm font-medium">{c.guard ? "On: watching for people" : "Off"}</div>
+            <div className="text-xs text-muted-foreground">Also from Telegram, or tell Nova «activa el modo anti intrusos»</div>
+          </div>
+        </div>
+        <Switch checked={!!c.guard} onCheckedChange={(v) => update("cameras", { guard: v })} aria-label="Anti-intruder mode" />
+      </div>
+      <div className="flex items-center justify-between gap-3 px-4 py-3">
+        <div>
+          <div className="text-sm font-medium">Police lights</div>
+          <div className="text-xs text-muted-foreground">The house lights flash red and blue for about 40 seconds, then go back to how they were</div>
+        </div>
+        <Switch checked={c.guard_lights ?? true} onCheckedChange={(v) => update("cameras", { guard_lights: v })} aria-label="Police lights" />
+      </div>
+      <SliderRow
+        label="Warn again every"
+        hint="while the person stays"
+        value={c.guard_repeat_s ?? 20}
+        min={10}
+        max={120}
+        step={5}
+        format={(v) => `${v} s`}
+        onChange={(v) => update("cameras", { guard_repeat_s: v })}
+      />
+      <div className="space-y-2 px-4 py-3">
+        <div className="text-sm font-medium">What it says</div>
+        <Input
+          value={message ?? c.guard_message ?? ""}
+          placeholder="Hey! What are you doing here? I can see you. Get out of here right now. I'm calling the police."
+          onChange={(e) => setMessage(e.target.value)}
+          onBlur={() => {
+            if (message !== null) void update("cameras", { guard_message: message.trim() });
+            setMessage(null);
+          }}
+        />
+        <div className="text-xs text-muted-foreground">Leave it empty to use Lumi's own warnings, which change each time.</div>
+      </div>
     </Group>
   );
 }

@@ -138,6 +138,11 @@ class CamerasSettings(BaseModel):
     min_score: float = Field(default=0.55, ge=0.3, le=0.95)
     alert_cooldown_s: int = Field(default=120, ge=10, le=3600)  # one alert per camera this often at most
     alerts_muted_until: float = 0  # epoch seconds: alerts paused until then (Telegram "silenciar 1 h")
+    # Anti-intruder mode: a person on any camera makes every display warn them out loud, in English.
+    guard: bool = False
+    guard_message: str = ""  # empty: Lumi's own warnings, varied
+    guard_repeat_s: int = Field(default=20, ge=8, le=600)  # warn again this often while they stay
+    guard_lights: bool = True  # and the house lights flash red and blue, like a police car
 
 
 class TelegramSettings(BaseModel):

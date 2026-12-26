@@ -263,13 +263,13 @@ export function TelegramPage() {
                 ]}
                 onChange={(v) => update("telegram", { language: v })}
               />
-              <Row label="Display it controls" hint="Music, volume and what Nova does from Telegram happen on this display.">
+              <Row label="Display it controls" hint="What you ask from Telegram happens here unless you name another display. Music commands go to the display that is playing.">
                 <select
                   className="h-9 rounded-md border border-input bg-transparent px-3 text-sm"
                   value={tg.device_id}
                   onChange={(e) => update("telegram", { device_id: e.target.value })}
                 >
-                  <option value="">The first one</option>
+                  <option value="">Automatic (a connected one; music goes to the one playing)</option>
                   {devices.map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.name}

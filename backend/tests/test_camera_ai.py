@@ -22,11 +22,13 @@ def clean_settings(client):
     from app.context import ctx
 
     a = ctx().assistant
-    client.portal.call(a.store.update, {"cameras": {"items": [], "alerts_muted_until": 0},
+    client.portal.call(a.store.update, {"cameras": {"items": [], "alerts_muted_until": 0, "guard": False, "guard_message": ""},
                                         "telegram": {"enabled": False, "chats": [], "alerts": True, "device_id": "", "language": "es"}})
     client.portal.call(a.store.set_secret, tg.TOKEN_SECRET, None)
     a.camera_alerts.recent.clear()
     a.camera_alerts.latest.clear()
+    a.camera_alerts._last_alert.clear()
+    a.camera_alerts._last_warning.clear()
 
 
 def jpeg() -> bytes:
@@ -167,7 +169,7 @@ def test_the_bot_links_a_chat_with_a_code_and_answers_only_linked_chats(client, 
     assert "caducó" in messages[-1]["text"]
 
     # Anything else from a linked chat goes to Nova
-    async def handle_text(device_id, text, language=None, speak=True, follow_up=False, prefer=None):
+    async def handle_text(device_id, text, language=None, speak=True, follow_up=False, prefer=None, via=None):
         assert speak is False and text == "enciende las luces" and prefer == "chatgpt"
         return {"reply": "Listo, luces encendidas.", "actions": []}
 
@@ -242,7 +244,7 @@ def test_bot_timers_skills_and_prompts(client, admin, device, monkeypatch):
     # «New alarm»: the next message is said to Nova as a full sentence, with GPT preferred
     said = []
 
-    async def handle_text(device_id, text, language=None, speak=True, follow_up=False, prefer=None):
+    async def handle_text(device_id, text, language=None, speak=True, follow_up=False, prefer=None, via=None):
         said.append((text, prefer, speak))
         return {"reply": "Alarma puesta para las 7:30.", "actions": []}
 
@@ -284,3 +286,155 @@ def test_a_preferred_brain_goes_first(client, device, monkeypatch):
     monkeypatch.setattr(a, "_converse", converse)
     out = client.portal.call(lambda: a.handle_text(device["id"], "hola", language="es", speak=False, prefer="chatgpt"))
     assert tried[0] == "chatgpt" and out["reply"] == "ok"
+
+
+def test_music_commands_go_to_the_display_that_is_playing(client, admin, device, monkeypatch):
+    from app.context import ctx
+
+    a = ctx().assistant
+    other = client.post("/api/admin/devices", json={"name": "Cocina", "room": "Cocina"}, headers=admin).json()["device"]["id"]
+    playing = {other: {"provider": "spotify", "title": "Vivir Mi Vida", "artist": "Marc Anthony", "status": "playing"}}
+    controlled = []
+
+    async def control(target, action, value=None):
+        controlled.append((target, action))
+        return {"ok": True}
+
+    class Dev:
+        def __init__(self, id, name, online=True):
+            self.id, self.name, self.room, self.online = id, name, name, online
+
+    async def list_devices():
+        return [Dev(device["id"], "Sala"), Dev(other, "Cocina")]
+
+    monkeypatch.setattr(a.media, "now_playing", lambda d: playing.get(d))
+    monkeypatch.setattr(a.media, "control", control)
+    monkeypatch.setattr(a.hub, "list_devices", list_devices)
+
+    out = client.portal.call(a.run_tool, device["id"], "media_control", {"action": "pause"}, "es")
+    assert out["ok"] and controlled[-1] == (other, "pause")
+    out = client.portal.call(a.run_tool, device["id"], "now_playing", {}, "es")
+    assert out["now_playing"]["title"] == "Vivir Mi Vida" and out["display"] == "Cocina"
+    note = client.portal.call(a._displays_note, device["id"])
+    assert "«Sala»" in note and "«Cocina»" in note and "Vivir Mi Vida" in note and "connected" in note
+    # Named: that one, even if it plays nothing
+    monkeypatch.setattr(a.hub, "resolve_target", lambda room, default: _same(device["id"]))
+    client.portal.call(a.run_tool, device["id"], "media_control", {"action": "pause", "room": "Sala"}, "es")
+    assert controlled[-1] == (device["id"], "pause")
+    client.delete(f"/api/admin/devices/{other}", headers=admin)
+
+
+async def _same(x):
+    return x
+
+
+@respx.mock
+def test_anti_intruder_mode_warns_a_person_out_loud_in_english(client, admin, device, monkeypatch):
+    import asyncio
+    import time as _time
+
+    from app.services import camera_alerts as ca
+
+    a, cam = setup_camera(client, monkeypatch)
+    link_telegram(client, a)
+    sent = []
+    respx.post(f"{TG}/sendPhoto").mock(side_effect=lambda r: (sent.append(r.content), httpx.Response(200, json={"ok": True, "result": {}}))[1])
+    said, spoken = [], []
+
+    async def to_all(msg):
+        if msg.get("type") == "say":
+            said.append(msg)
+
+    flashed = []
+
+    async def configured():
+        return True
+
+    async def state(lang="en"):
+        return {"power": True, "color": "warm_white", "brightness": 40}
+
+    async def sequence(steps, repeat=0, lang="en"):
+        flashed.append(steps)
+
+    monkeypatch.setattr(a.lights, "configured", configured)
+    monkeypatch.setattr(a.lights, "state", state)
+    monkeypatch.setattr(a.lights, "sequence", sequence)
+    a.camera_alerts._flash_until = 0.0
+
+    class Clip:
+        id = "clip1"
+
+    async def synthesize(text, language, settings, **kw):
+        spoken.append((text, language))
+        return Clip()
+
+    monkeypatch.setattr(a.hub, "to_all_displays", to_all)
+    monkeypatch.setattr(a.speech, "synthesize", synthesize)
+    # Alerts off for this camera: the guard watches it anyway
+    client.portal.call(a.store.update, {"cameras": {"items": [{**cam, "alerts": False}]}})
+
+    class Feed:
+        viewers, frame, last_viewer = 0, jpeg(), 0.0
+        frame_at = 0.0
+
+        def start(self):
+            pass
+
+        def running(self):
+            return True
+
+    feed = Feed()
+
+    async def get_feed(camera_id, quality):
+        return feed
+
+    monkeypatch.setattr(a.cameras, "feed", get_feed)
+    monkeypatch.setattr(ca, "CHECK_EVERY_S", 0.01)
+
+    async def watch_for(seconds):
+        task = asyncio.create_task(a.camera_alerts._watch("cam1"))
+        end = _time.monotonic() + seconds
+        while _time.monotonic() < end:
+            feed.frame_at = _time.monotonic()
+            await asyncio.sleep(0.02)
+        task.cancel()
+        await asyncio.sleep(0.05)
+
+    # Off: nothing is said
+    client.portal.call(watch_for, 0.3)
+    assert not said
+
+    # On, from Nova
+    out = client.portal.call(a.run_tool, device["id"], "cameras", {"action": "guard_on"}, "es")
+    assert out["anti_intruder_mode"] == "on" and out["cameras_watched"] == ["Entrada"]
+    client.portal.call(watch_for, 0.4)
+    assert said and said[0]["type"] == "say" and said[0]["audio_url"] == "/api/assistant/clips/clip1"
+    assert "police" in said[0]["text"] and spoken[0][1] == "en"
+    # Police lights: red and blue, then back to how they were
+    steps = flashed[0]
+    assert steps[0]["color"] == "red" and steps[1]["color"] == "blue" and len(steps) <= 100
+    assert steps[-1]["color"] == "warm_white" and steps[-1]["brightness"] == 40
+    assert len(said) == 1  # warned again only after guard_repeat_s
+    async def settle():
+        for _ in range(100):
+            if sent:
+                return
+            await asyncio.sleep(0.05)
+
+    client.portal.call(settle)
+    assert sent and b"Intruso" in sent[0] and b"ordenaron salir" in sent[0]
+
+    # A custom warning
+    client.portal.call(a.store.update, {"cameras": {"guard_message": "Leave now, I can see you."}})
+    a.camera_alerts._last_warning.clear()
+    client.portal.call(watch_for, 0.3)
+    assert said[-1]["text"] == "Leave now, I can see you."
+
+    # Telegram button turns it off; Nova too
+    respx.post(f"{TG}/editMessageText").mock(return_value=httpx.Response(200, json={"ok": True, "result": {}}))
+    respx.post(f"{TG}/answerCallbackQuery").mock(return_value=httpx.Response(200, json={"ok": True, "result": True}))
+    client.portal.call(a.telegram._handle, {"callback_query": {"id": "q", "data": "guard", "message": {"chat": {"id": 42}, "message_id": 5}}})
+    assert client.portal.call(a.store.get).cameras.guard is False
+    client.portal.call(a.run_tool, device["id"], "cameras", {"action": "guard_on"}, "es")
+    client.portal.call(a.run_tool, device["id"], "cameras", {"action": "guard_off"}, "es")
+    assert client.portal.call(a.store.get).cameras.guard is False

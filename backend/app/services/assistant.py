@@ -348,11 +348,13 @@ TOOLS: list[dict[str, Any]] = [
                            "left, right, up, down, zoom_in, zoom_out; only cameras that can move), 'qué cámaras hay' (list), "
                            "'qué ves en la cámara' / 'hay alguien en la entrada?' / 'qué hay en la sala' / 'está el carro afuera?' "
                            "(look: takes a photo, detects what's in it and describes it; put the question in 'question'). "
-                           "Answer from what look returns, briefly.",
+                           "'activa el modo anti intrusos' / 'vigila la casa' (guard_on: a person on any camera hears every "
+                           "display tell them, in English, to leave and that the police are called), 'desactiva el modo anti "
+                           "intrusos' / 'ya llegué' (guard_off). Answer from what look returns, briefly.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["show", "close", "move", "list", "look"]},
+                    "action": {"type": "string", "enum": ["show", "close", "move", "list", "look", "guard_on", "guard_off"]},
                     "question": {"type": "string", "description": "for look: what was asked about the picture"},
                     "camera": {"type": "string", "description": "the camera's name or room, as said"},
                     "direction": {"type": "string", "enum": ["left", "right", "up", "down", "zoom_in", "zoom_out"]},
@@ -527,6 +529,7 @@ class Assistant:
 
         self.telegram = TelegramBot(self)
         self._stream_failures: dict[tuple[str, str], float] = {}
+        self._via: dict[str, str] = {}
         self._history: dict[str, list[dict[str, Any]]] = {}
         self.gateway_models = openai_compat.ModelCache()
         self._handlers: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
@@ -588,9 +591,14 @@ class Assistant:
         return await self.handle_text(device_id, text, language=language, speak=True, follow_up=follow_up)
 
     async def handle_text(self, device_id: str, text: str, language: str | None = None, speak: bool = True,
-                          follow_up: bool = False, prefer: str | None = None) -> dict[str, Any]:
-        """`prefer`: a brain to try first (Telegram uses GPT when ChatGPT is linked), then the usual ones."""
+                          follow_up: bool = False, prefer: str | None = None, via: str | None = None) -> dict[str, Any]:
+        """`prefer`: a brain to try first (Telegram uses GPT when ChatGPT is linked), then the usual ones.
+        `via`: where the request comes from ("telegram": away from the displays)."""
         settings = await self.store.get()
+        if via:
+            self._via[device_id] = via
+        else:
+            self._via.pop(device_id, None)
         language = language or _guess_language(text, settings.general.language)
         last = next((m["content"] for m in reversed(self._history.get(device_id, [])) if m["role"] == "assistant"), "")
         closing = is_closing(text, settings.voice.wake_name, str(last).rstrip().endswith("?"))
@@ -746,7 +754,7 @@ class Assistant:
         settings = await self.store.get()
         await localtime.zone(settings, self.weather)  # so "today" in the prompt is the house's
         history = self._history.setdefault(device_id, [])[-6:]
-        system = self._system_prompt(settings, language)
+        system = self._system_prompt(settings, language) + await self._displays_note(device_id)
         if follow_up:
             system += (
                 " The display kept listening after your last reply, so the latest message was heard without the wake word "
@@ -840,6 +848,48 @@ class Assistant:
     async def _target(self, device_id: str, room: str | None) -> str:
         return await self.hub.resolve_target(room, device_id)
 
+    async def _displays_note(self, device_id: str) -> str:
+        """The displays of the house, which are on and what each one plays: so a request can go to the right one."""
+        try:
+            devices = await self.hub.list_devices()
+        except Exception:  # noqa: BLE001
+            return ""
+        if not devices:
+            return ""
+        parts = []
+        for d in devices:
+            bits = [f"«{d.name}»" + (f" (room {d.room})" if d.room and d.room != d.name else "")]
+            if d.id == device_id:
+                bits.append("the one this request comes through" if self._via.get(device_id) != "telegram" else "the default one")
+            bits.append("connected" if d.online else "offline")
+            np = self.media.now_playing(d.id)
+            if np and np.get("title"):
+                who = f" by {np['artist']}" if np.get("artist") else ""
+                bits.append(f"{np.get('status') or 'playing'}: «{np['title']}»{who} ({np.get('provider')})")
+            else:
+                bits.append("nothing playing")
+            parts.append(", ".join(bits))
+        via = ""
+        if self._via.get(device_id) == "telegram":
+            via = (" The user is writing from Telegram, away from the displays: say which display you acted on, and to act on "
+                   "another display pass its name as room.")
+        return (" Displays in the house: " + "; ".join(parts) + ". To act on a specific display, pass its name or room as "
+                "room. Music commands without a room (pause, stop, next, volume) go to the display that is playing." + via)
+
+    async def _playback_target(self, device_id: str, room: str | None) -> str:
+        """Where a music command goes: the display named, else this one if it plays something, else the one that does."""
+        if room:
+            return await self._target(device_id, room)
+        if self.media.now_playing(device_id):
+            return device_id
+        try:
+            devices = await self.hub.list_devices()
+        except Exception:  # noqa: BLE001
+            return device_id
+        playing = [d.id for d in devices if d.online and (np := self.media.now_playing(d.id))]
+        best = [i for i in playing if (self.media.now_playing(i) or {}).get("status") == "playing"]
+        return (best or playing or [device_id])[0]
+
     # ------------------------------------------------------------------ tools
     async def _t_play_music(self, device_id: str, query: str, kind: str | None = None, provider: str | None = None,
                             room: str | None = None, variety: bool | None = None, language: str = "en") -> dict[str, Any]:
@@ -878,7 +928,7 @@ class Assistant:
         return {"playing": await self.media.play(target, "radio", query=query, variety=bool(variety))}
 
     async def _t_media_control(self, device_id: str, action: str, room: str | None = None, language: str = "en") -> dict[str, Any]:
-        target = await self._target(device_id, room)
+        target = await self._playback_target(device_id, room)
         mapping = {
             "shuffle_on": ("shuffle", True), "shuffle_off": ("shuffle", False),
             "repeat_off": ("repeat", "off"), "repeat_all": ("repeat", "context"), "repeat_one": ("repeat", "track"),
@@ -888,7 +938,7 @@ class Assistant:
 
     async def _t_set_volume(self, device_id: str, level: int | None = None, change: int | None = None,
                             room: str | None = None, language: str = "en") -> dict[str, Any]:
-        target = await self._target(device_id, room)
+        target = await self._playback_target(device_id, room)
         if level is None and change is None:
             change = 10
         new = level if level is not None else self.media.current_volume(target) + int(change or 0)
@@ -897,7 +947,9 @@ class Assistant:
         return {"volume": new}
 
     async def _t_now_playing(self, device_id: str, language: str = "en") -> dict[str, Any]:
-        return {"now_playing": self.media.now_playing(device_id)}
+        target = await self._playback_target(device_id, None)
+        names = {d.id: d.name for d in await self.hub.list_devices()}
+        return {"now_playing": self.media.now_playing(target), "display": names.get(target, target)}
 
     async def _t_weather(self, device_id: str, days: int | None = None, location: str | None = None,
                          language: str = "en") -> dict[str, Any]:
@@ -1176,6 +1228,17 @@ class Assistant:
                     with contextlib.suppress(Exception):
                         await self.hub.to_displays(device_id, {"type": "panel", "panel": {"kind": "camera", "cameras": [out["camera_id"]], "focus": out["camera_id"]}})
                 return out
+            if action in ("guard_on", "guard_off"):
+                on = action == "guard_on"
+                items = [c for c in await cams.items() if c.get("enabled", True)]
+                if on and not items:
+                    raise CameraError("No cameras are set up (Admin > Cameras)")
+                if on and not self.detector.available:
+                    raise CameraError("Object detection is not available on the server")
+                await self.store.update({"cameras": {"guard": on}})
+                if not on:
+                    await self.camera_alerts.stop_police_lights()
+                return {"anti_intruder_mode": "on" if on else "off", "cameras_watched": [c["name"] for c in items] if on else []}
             if action == "list":
                 items = [c for c in await cams.items() if c.get("enabled", True)]
                 return {"cameras": [{"name": c["name"], "room": c.get("room", ""), "can_move": bool(c.get("ptz"))} for c in items]}
