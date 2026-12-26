@@ -190,8 +190,8 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
 
   // ---------------------------------------------------------------- inactivity
   const timeout = (s.settings?.general.inactivity_timeout_s ?? 20) * 1000;
-  // At night, resting: only a deliberate touch, click or key wakes the screen (not a hand in front
-  // of the camera, nor a mouse moving).
+  // At night, resting: a touch, click, key or a hand shown to the camera wakes the screen (not a
+  // mouse moving).
   const restingRef = useRef(false);
   useEffect(() => {
     let timer: number;
@@ -223,11 +223,14 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
       }, 1200);
     };
     window.addEventListener("lumi:rest", rest);
+    const wake = () => reset();
+    window.addEventListener("lumi:wake", wake);
     reset();
     return () => {
       clearTimeout(timer);
       events.forEach((e) => window.removeEventListener(e, reset));
       window.removeEventListener("lumi:rest", rest);
+      window.removeEventListener("lumi:wake", wake);
     };
   }, [timeout]);
 

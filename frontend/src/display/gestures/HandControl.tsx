@@ -333,6 +333,8 @@ export function HandControl({ send }: { send?: (msg: unknown) => void }) {
       );
       holo.emit(next.map((pts, i) => ({ pts, pinch: pinchAmount(hands[i]) })));
       if (next.length !== smooth.length) {
+        // A hand in view wakes a night screen at rest, so the hand is seen and can be used.
+        if (next.length && useDisplay.getState().nightRest) window.dispatchEvent(new Event("lumi:wake"));
         setHandsIn(next.length);
         useDisplay.getState().set({ gestures: next.length ? "hand" : "on" });
       }
