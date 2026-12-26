@@ -24,6 +24,7 @@ import { MarketView } from "./panels/MarketView";
 import { ReadingView } from "./panels/ReadingView";
 import { GestureBadge, HandControl } from "./gestures/HandControl";
 import { LIGHTS_EVENT, LightsButton } from "./LightsControl";
+import { CameraView, CamerasButton } from "./panels/CameraView";
 import { NightButton } from "./NightControl";
 import { TimersOverlay } from "./TimersOverlay";
 import { voiceListener } from "./wake/listener";
@@ -56,6 +57,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
   const control = useMediaControl();
 
   const send = useCallback((msg: unknown) => socket.current?.send(msg), []);
+  const closePanel = useCallback(() => useDisplay.getState().set({ panel: null }), []);
 
   // ---------------------------------------------------------------- realtime
   useEffect(() => {
@@ -238,7 +240,8 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
   // A panel (reading, Market View) and a screen opened by voice (weather) stay while the
   // conversation goes on, then close by themselves a little after it ends.
   const busy = s.talk !== "off" || ["listening", "processing", "speaking"].includes(s.assistant.state) || voiceActive(s);
-  const panelId = s.panel?.id;
+  // Cameras have no id: they stay until closed (CameraView closes them by itself after a while).
+  const panelId = s.panel && "id" in s.panel ? s.panel.id : undefined;
   const panelKind = s.panel?.kind;
   useEffect(() => {
     if (!panelId || busy) return;
@@ -399,6 +402,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
           animate={{ opacity: idle && view !== "ambient" ? 0 : 1 }}
         >
           <GestureBadge />
+          <CamerasButton />
           <LightsButton />
           <NightButton />
           <TalkButton lang={lang} send={send} />
@@ -407,6 +411,9 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
 
       <AnimatePresence>
         {s.panel?.kind === "reading" && <ReadingView key="reading" panel={s.panel} onClose={() => s.set({ panel: null })} />}
+        {s.panel?.kind === "camera" && (
+          <CameraView key="camera" panel={s.panel} onClose={closePanel} onChange={(panel) => s.set({ panel })} />
+        )}
         {s.panel?.kind === "market" && (
           <MarketView key="market" panel={s.panel} onClose={() => s.set({ panel: null })} onChange={(panel) => s.set({ panel })} />
         )}

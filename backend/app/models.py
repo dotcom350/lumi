@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -130,6 +130,12 @@ class LightsSettings(BaseModel):
     url: str = ""
 
 
+class CamerasSettings(BaseModel):
+    # IP cameras (Admin > Cameras): name, room, protocol and stream addresses without credentials.
+    # Each camera's user and password are stored encrypted (secret "camera:<id>").
+    items: list[dict[str, Any]] = []
+
+
 class Settings(BaseModel):
     general: GeneralSettings = GeneralSettings()
     appearance: AppearanceSettings = AppearanceSettings()
@@ -137,6 +143,7 @@ class Settings(BaseModel):
     voice: VoiceSettings = VoiceSettings()
     media: MediaSettings = MediaSettings()
     lights: LightsSettings = LightsSettings()
+    cameras: CamerasSettings = CamerasSettings()
 
 
 SETTINGS_SECTIONS = tuple(Settings.model_fields.keys())

@@ -916,3 +916,69 @@ def _skill_in(body: dict[str, Any], model: Any) -> Any:
     except ValidationError as exc:
         first = exc.errors()[0]
         raise HTTPException(422, f"{'.'.join(str(x) for x in first['loc'])}: {first['msg']}") from exc
+
+
+# ------------------------------------------------------------------ cameras
+class CameraProbeBody(BaseModel):
+    address: str = Field(min_length=1, max_length=500)
+    username: str | None = Field(default=None, max_length=128)
+    password: str | None = Field(default=None, max_length=256)
+
+
+class CameraBody(BaseModel):
+    address: str | None = Field(default=None, max_length=500)  # empty when only the name/room change
+    username: str | None = Field(default=None, max_length=128)
+    password: str | None = Field(default=None, max_length=256)  # empty keeps the stored one
+    name: str | None = Field(default=None, max_length=48)
+    room: str | None = Field(default=None, max_length=48)
+    enabled: bool | None = None
+    quality: str | None = Field(default=None, pattern=r"^(auto|low|high)$")
+
+
+@router.get("/cameras")
+async def cameras_admin_list(_: str = Depends(require_admin)) -> list[dict[str, Any]]:
+    cams = ctx().assistant.cameras
+    out = []
+    for c in await cams.items():
+        user, pw = await cams.credentials(c["id"])
+        out.append({**cams.public(c, user), "has_password": bool(pw), "error": cams.status(c["id"])})
+    return out
+
+
+@router.post("/cameras/probe")
+async def cameras_probe(body: CameraProbeBody, _: str = Depends(require_admin)) -> dict[str, Any]:
+    """Look at a camera before adding it: what it is, its streams, whether it moves."""
+    from ..services.cameras import CameraError, hide
+
+    try:
+        return {"ok": True, **await ctx().assistant.cameras.probe(body.address, body.username, body.password)}
+    except CameraError as e:
+        return {"ok": False, "error": hide(str(e), body.password or "")}
+
+
+@router.post("/cameras")
+async def cameras_add(body: CameraBody, _: str = Depends(require_admin)) -> dict[str, Any]:
+    from ..services.cameras import CameraError
+
+    if not body.address:
+        raise HTTPException(400, "Write the camera's address")
+    try:
+        return await ctx().assistant.cameras.save(body.model_dump())
+    except CameraError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.put("/cameras/{camera_id}")
+async def cameras_update(camera_id: str, body: CameraBody, _: str = Depends(require_admin)) -> dict[str, Any]:
+    from ..services.cameras import CameraError
+
+    try:
+        return await ctx().assistant.cameras.save(body.model_dump(), camera_id)
+    except CameraError as e:
+        raise HTTPException(404 if str(e) == "No such camera" else 400, str(e)) from e
+
+
+@router.delete("/cameras/{camera_id}")
+async def cameras_delete(camera_id: str, _: str = Depends(require_admin)) -> dict[str, Any]:
+    await ctx().assistant.cameras.delete(camera_id)
+    return {"ok": True}

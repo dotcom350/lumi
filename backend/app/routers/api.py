@@ -941,3 +941,63 @@ async def _reject_private_host(host: str) -> None:
         ip = ipaddress.ip_address(info[4][0])
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
             raise HTTPException(400, "Host not allowed")
+
+
+# ------------------------------------------------------------------ cameras
+class CameraMoveBody(BaseModel):
+    direction: Literal["left", "right", "up", "down", "zoom_in", "zoom_out", "stop"]
+    seconds: float = Field(default=0.5, ge=0.1, le=3.0)
+
+
+def _camera_error(e: Exception) -> HTTPException:
+    return HTTPException(404 if str(e) == "No such camera" else 502, str(e))
+
+
+@router.get("/cameras")
+async def cameras_list(_: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    """The cameras to show (no credentials), each with its last problem, if any."""
+    cams = ctx().assistant.cameras
+    return [
+        {k: c.get(k) for k in ("id", "name", "room", "protocol", "model", "ptz", "audio", "enabled")} | {"error": cams.status(c["id"])}
+        for c in await cams.items()
+    ]
+
+
+@router.get("/cameras/{camera_id}/stream.mjpg")
+async def camera_stream(camera_id: str, quality: Literal["low", "high", "auto"] = "low",
+                        _: Principal = Depends(require_device_or_admin)) -> StreamingResponse:
+    """Live video as MJPEG (an <img> shows it): the camera's stream turned into pictures by the server."""
+    from ..services.cameras import BOUNDARY, CameraError
+
+    cams = ctx().assistant.cameras
+    try:
+        await cams.feed(camera_id, quality)
+    except CameraError as e:
+        raise _camera_error(e) from e
+    return StreamingResponse(
+        cams.mjpeg(camera_id, quality),
+        media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/cameras/{camera_id}/snapshot.jpg")
+async def camera_snapshot(camera_id: str, _: Principal = Depends(require_device_or_admin)) -> Response:
+    from ..services.cameras import CameraError
+
+    try:
+        jpg = await ctx().assistant.cameras.snapshot(camera_id)
+    except CameraError as e:
+        raise _camera_error(e) from e
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/cameras/{camera_id}/move")
+async def camera_move(camera_id: str, body: CameraMoveBody, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    from ..services.cameras import CameraError
+
+    try:
+        await ctx().assistant.cameras.move(camera_id, body.direction, body.seconds)
+    except CameraError as e:
+        raise _camera_error(e) from e
+    return {"ok": True}

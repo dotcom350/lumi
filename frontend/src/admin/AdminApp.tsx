@@ -1,4 +1,4 @@
-import { AudioLines, Blocks, Sparkles, Loader2, LogOut, Menu, MonitorSmartphone, Palette, Server, SlidersHorizontal, Speaker, Tablet, X } from "lucide-react";
+import { AudioLines, Blocks, Cctv, Sparkles, Loader2, LogOut, Menu, MonitorSmartphone, Palette, Server, SlidersHorizontal, Speaker, Tablet, X } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 
@@ -8,6 +8,7 @@ import { adminApi, api, tokens } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 import { SaveIndicator, SettingsProvider } from "./common";
+import { CamerasPage } from "./CamerasPage";
 import { DevicesPage } from "./DevicesPage";
 import { IntegrationsPage } from "./IntegrationsPage";
 import { KiosksPage } from "./KiosksPage";
@@ -22,6 +23,7 @@ const NAV = [
   { to: "voice", label: "Voice assistant", icon: AudioLines },
   { to: "skills", label: "Skills", icon: Sparkles },
   { to: "integrations", label: "Integrations", icon: Blocks },
+  { to: "cameras", label: "Cameras", icon: Cctv },
   { to: "devices", label: "Devices", icon: MonitorSmartphone },
   { to: "kiosks", label: "Kiosks", icon: Tablet },
   { to: "system", label: "System", icon: Server },
@@ -128,6 +130,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
               <Route path="voice" element={<VoicePage />} />
               <Route path="skills" element={<SkillsPage />} />
               <Route path="integrations" element={<IntegrationsPage />} />
+              <Route path="cameras" element={<CamerasPage />} />
               <Route path="devices" element={<DevicesPage />} />
               <Route path="kiosks" element={<KiosksPage />} />
               <Route path="system" element={<SystemPage />} />

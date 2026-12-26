@@ -26,6 +26,7 @@ from ..config import Config
 from . import chatgpt, codex, gemini, localtime, meta_ai, nvidia, openai_compat, openrouter
 from .calendar import CalendarService
 from .hub import Hub
+from .cameras import CameraError, Cameras
 from .led_lights import LedLights, LightsError
 from .markets import MarketError, MarketService
 from .media import MediaError, MediaService
@@ -336,6 +337,27 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "cameras",
+            "description": "The house's IP cameras. Examples: 'muéstrame la cámara' / 'enséñame la cámara de la sala' / 'quiero "
+                           "ver la entrada' (show, camera = its name or room; all of them when none is named and there are "
+                           "several), 'muéstrame todas las cámaras' (show, no camera), 'quita la cámara' / 'cierra la cámara' "
+                           "(close), 'gira la cámara a la izquierda' / 'mueve la cámara arriba' / 'acerca la imagen' (move: "
+                           "left, right, up, down, zoom_in, zoom_out; only cameras that can move), 'qué cámaras hay' (list).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["show", "close", "move", "list"]},
+                    "camera": {"type": "string", "description": "the camera's name or room, as said"},
+                    "direction": {"type": "string", "enum": ["left", "right", "up", "down", "zoom_in", "zoom_out"]},
+                    "seconds": {"type": "number", "description": "how long to turn (0.2-3, default 0.6)"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "close_panel",
             "description": "Close what is shown full screen over the display: the market chart, a reading, the timers "
                            "screen or a full-screen video ('cierra la gráfica', 'quita eso', 'cierra eso', 'ya está'). "
@@ -491,6 +513,7 @@ class Assistant:
         self.skills = skills
         self.markets = MarketService()
         self.lights = LedLights(store)
+        self.cameras = Cameras(store)
         self._stream_failures: dict[tuple[str, str], float] = {}
         self._history: dict[str, list[dict[str, Any]]] = {}
         self.gateway_models = openai_compat.ModelCache()
@@ -518,6 +541,7 @@ class Assistant:
             "night_mode": self._t_night_mode,
             "close_panel": self._t_close_panel,
             "lights": self._t_lights,
+            "cameras": self._t_cameras,
             "save_favorite": self._t_save_favorite,
             "clear_history": self._t_clear_history,
             "create_playlist": self._t_create_playlist,
@@ -1083,6 +1107,35 @@ class Assistant:
             await self.lights_changed(await self.lights.change({"power": False}))
         except LightsError as exc:
             log.info("night mode: lights not turned off: %s", exc)
+
+    async def _t_cameras(self, device_id: str, action: str, camera: str | None = None, direction: str | None = None,
+                         seconds: float | None = None, language: str = "en") -> dict[str, Any]:
+        cams = self.cameras
+        try:
+            if action == "list":
+                items = [c for c in await cams.items() if c.get("enabled", True)]
+                return {"cameras": [{"name": c["name"], "room": c.get("room", ""), "can_move": bool(c.get("ptz"))} for c in items]}
+            if action == "close":
+                await self.hub.to_displays(device_id, {"type": "close_panel"})
+                return {"closed": True}
+            if action == "show":
+                items = [c for c in await cams.items() if c.get("enabled", True)]
+                if not items:
+                    raise CameraError("No cameras are set up (Admin > Cameras)")
+                chosen = [await cams.find(camera)] if camera or len(items) == 1 else items
+                panel = {"kind": "camera", "cameras": [c["id"] for c in chosen], "focus": chosen[0]["id"] if len(chosen) == 1 else None}
+                if not await self.hub.to_displays(device_id, {"type": "panel", "panel": panel}):
+                    raise CameraError("No display is connected")
+                return {"showing": [c["name"] for c in chosen]}
+            if action == "move":
+                if not direction:
+                    return {"ok": False, "error": "Say which way: left, right, up, down, closer or farther"}
+                cam = await cams.find(camera)
+                await cams.move(cam["id"], direction, seconds or 0.6)
+                return {"moved": direction, "camera": cam["name"]}
+            return {"ok": False, "error": f"Unknown action {action}"}
+        except CameraError as exc:
+            return {"ok": False, "error": str(exc)}
 
     async def lights_changed(self, state: dict[str, Any]) -> None:
         """Every screen shows the lights as they are now."""

@@ -93,6 +93,29 @@ export interface Settings {
   lights?: {
     url: string;
   };
+  cameras?: {
+    items: CameraItem[];
+  };
+}
+
+/** An IP camera (Admin > Cameras). Its user and password stay on the server. */
+export interface CameraItem {
+  id: string;
+  name: string;
+  room: string;
+  protocol: "onvif" | "rtsp" | "http";
+  host: string;
+  model: string;
+  streams: { label: string; uri: string; width: number; height: number; token?: string }[];
+  ptz: boolean;
+  audio: boolean;
+  enabled: boolean;
+  quality: "auto" | "low" | "high";
+  http_kind?: string;
+  /** Admin only. */
+  username?: string;
+  has_password?: boolean;
+  error?: string;
 }
 
 export interface DeviceConfig {
@@ -361,4 +384,11 @@ export interface MarketPanel {
   banks?: Record<string, { compra: number; venta: number }>;
 }
 
-export type Panel = ReadingPanel | MarketPanel;
+/** Live cameras: a grid of them, or one full screen ("muéstrame la cámara de la sala"). */
+export interface CameraPanel {
+  kind: "camera";
+  cameras: string[];
+  focus: string | null;
+}
+
+export type Panel = ReadingPanel | MarketPanel | CameraPanel;

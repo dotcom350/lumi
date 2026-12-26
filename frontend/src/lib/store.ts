@@ -132,7 +132,7 @@ export function mediaPlaying(media: MediaSnapshot | null | undefined) {
 }
 
 /** Tools that keep an open panel up (they belong to it, or don't change the screen); any other closes it. */
-const PANEL_TOOLS = new Set(["get_market", "run_skill", "get_time", "set_volume", "media_control", "now_playing", "list_timers", "end_conversation", "video_fullscreen", "night_mode", "set_timer", "set_alarm", "save_favorite", "stop_alarm", "lights"]);
+const PANEL_TOOLS = new Set(["get_market", "run_skill", "get_time", "set_volume", "media_control", "now_playing", "list_timers", "end_conversation", "video_fullscreen", "night_mode", "set_timer", "set_alarm", "save_favorite", "stop_alarm", "lights", "cameras"]);
 
 /** The assistant did something else (music, weather, a screen): the panel gives way. */
 // A reading stays until it is closed on purpose: only these (another screen, a video) take its place.
