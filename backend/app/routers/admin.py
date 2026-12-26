@@ -933,6 +933,8 @@ class CameraBody(BaseModel):
     room: str | None = Field(default=None, max_length=48)
     enabled: bool | None = None
     quality: str | None = Field(default=None, pattern=r"^(auto|low|high)$")
+    alerts: bool | None = None  # watch this camera and alert when one of alert_labels appears
+    alert_labels: list[str] | None = Field(default=None, max_length=20)
 
 
 @router.get("/cameras")
@@ -982,3 +984,77 @@ async def cameras_update(camera_id: str, body: CameraBody, _: str = Depends(requ
 async def cameras_delete(camera_id: str, _: str = Depends(require_admin)) -> dict[str, Any]:
     await ctx().assistant.cameras.delete(camera_id)
     return {"ok": True}
+
+
+@router.post("/cameras/{camera_id}/test-alert")
+async def cameras_test_alert(camera_id: str, _: str = Depends(require_admin)) -> dict[str, Any]:
+    """An alert now, with the camera's picture (to see how it looks on the displays and in Telegram)."""
+    from ..services.cameras import CameraError
+
+    a = ctx().assistant
+    try:
+        cam = await a.cameras.get(camera_id)
+        jpg = await a.cameras.snapshot(camera_id)
+    except CameraError as e:
+        raise HTTPException(400, str(e)) from e
+    found = await a.detector.detect(jpg, (await ctx().store.get()).cameras.min_score) if a.detector.available else []
+    hits = found or [{"label": "person", "label_es": "persona", "score": 1.0, "box": [0.0, 0.0, 0.0, 0.0]}]
+    return await a.camera_alerts.alert(cam, jpg, hits)
+
+
+# ------------------------------------------------------------------ telegram
+@router.get("/telegram")
+async def telegram_status(_: str = Depends(require_admin)) -> dict[str, Any]:
+    return await ctx().assistant.telegram.status()
+
+
+@router.put("/telegram/token")
+async def telegram_token(body: SecretBody, _: str = Depends(require_admin)) -> dict[str, Any]:
+    from ..services.telegram import TOKEN_SECRET, TelegramError
+
+    bot = ctx().assistant.telegram
+    token = (body.value or "").strip()
+    if token:
+        try:
+            me = await bot.check(token)
+        except TelegramError as e:
+            raise HTTPException(400, f"Telegram refused the token: {e}") from e
+        await ctx().store.set_secret(TOKEN_SECRET, token)
+        await ctx().store.update({"telegram": {"enabled": True}})
+        bot.reset()
+        bot.me = me
+    else:
+        await ctx().store.set_secret(TOKEN_SECRET, None)
+        await ctx().store.update({"telegram": {"enabled": False}})
+        bot.reset()
+    bot.start()
+    return await bot.status()
+
+
+@router.post("/telegram/link")
+async def telegram_link(_: str = Depends(require_admin)) -> dict[str, Any]:
+    from ..services.telegram import LINK_TTL_S
+
+    bot = ctx().assistant.telegram
+    status = await bot.status()
+    if not status["bot"]:
+        raise HTTPException(400, "Save the bot's token first")
+    return {"code": bot.new_link_code(), "expires_in": LINK_TTL_S, "bot": status["bot"]}
+
+
+@router.delete("/telegram/chats/{chat_id}")
+async def telegram_unlink(chat_id: int, _: str = Depends(require_admin)) -> dict[str, Any]:
+    s = await ctx().store.get()
+    await ctx().store.update({"telegram": {"chats": [c for c in s.telegram.chats if int(c["id"]) != chat_id]}})
+    return await ctx().assistant.telegram.status()
+
+
+@router.post("/telegram/test")
+async def telegram_test(_: str = Depends(require_admin)) -> dict[str, Any]:
+    from ..services.telegram import TelegramError
+
+    try:
+        sent = await ctx().assistant.telegram.test()
+    except TelegramError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"sent": sent}

@@ -1,0 +1,202 @@
+"""Object detection, camera alerts, "what's on the camera?" and the Telegram bot."""
+
+import io
+import json
+
+import httpx
+import pytest
+import respx
+from PIL import Image
+
+from app.services import telegram as tg
+
+TOKEN = "123:ABC"
+TG = f"https://api.telegram.org/bot{TOKEN}"
+GEMINI = "https://generativelanguage.googleapis.com/v1beta"
+
+
+@pytest.fixture(autouse=True)
+def clean_settings(client):
+    """These tests share the database with the others: leave cameras and Telegram as they were."""
+    yield
+    from app.context import ctx
+
+    a = ctx().assistant
+    client.portal.call(a.store.update, {"cameras": {"items": [], "alerts_muted_until": 0},
+                                        "telegram": {"enabled": False, "chats": [], "alerts": True, "device_id": "", "language": "es"}})
+    client.portal.call(a.store.set_secret, tg.TOKEN_SECRET, None)
+    a.camera_alerts.recent.clear()
+    a.camera_alerts.latest.clear()
+
+
+def jpeg() -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (64, 48), (90, 120, 160)).save(out, "JPEG")
+    return out.getvalue()
+
+
+PERSON = [{"label": "person", "label_es": "persona", "score": 0.9, "box": [0.1, 0.1, 0.3, 0.6]},
+          {"label": "dog", "label_es": "perro", "score": 0.7, "box": [0.5, 0.5, 0.2, 0.2]}]
+
+
+def setup_camera(client, monkeypatch, found=PERSON):
+    """A camera in the settings, with a fixed picture and a detector that finds `found`."""
+    from app.context import ctx
+
+    a = ctx().assistant
+    cam = {"id": "cam1", "name": "Entrada", "room": "Entrada", "protocol": "onvif", "host": "10.9.9.9:8000", "model": "X",
+           "streams": [{"label": "640x360", "uri": "rtsp://10.9.9.9/2", "width": 640, "height": 360, "token": "P1"}],
+           "ptz": False, "audio": False, "enabled": True, "quality": "auto", "alerts": True, "alert_labels": ["person"]}
+    client.portal.call(a.store.update, {"cameras": {"items": [cam]}})
+
+    async def snapshot(camera_id):
+        return jpeg()
+
+    async def detect(jpg, min_score=0.5):
+        return [f for f in found if f["score"] >= min_score]
+
+    monkeypatch.setattr(a.cameras, "snapshot", snapshot)
+    monkeypatch.setattr(type(a.detector), "available", property(lambda self: True))
+    monkeypatch.setattr(a.detector, "detect", detect)
+    return a, cam
+
+
+def link_telegram(client, a, chats=({"id": 42, "name": "David"},)):
+    client.portal.call(a.store.set_secret, tg.TOKEN_SECRET, TOKEN)
+    client.portal.call(a.store.update, {"telegram": {"enabled": True, "chats": list(chats), "language": "es", "alerts": True}})
+
+
+def test_boxes_are_drawn_on_alert_photos():
+    from app.services.detector import draw, label_es
+
+    out = draw(jpeg(), PERSON)
+    assert out[:2] == b"\xff\xd8" and Image.open(io.BytesIO(out)).size == (64, 48)
+    assert label_es("person") == "persona" and label_es("zebra") == "zebra"
+
+
+@respx.mock
+def test_an_alert_reaches_the_displays_and_telegram(client, admin, monkeypatch):
+    a, cam = setup_camera(client, monkeypatch)
+    link_telegram(client, a)
+    sent = []
+    respx.post(f"{TG}/sendPhoto").mock(side_effect=lambda r: (sent.append(r.content), httpx.Response(200, json={"ok": True, "result": {}}))[1])
+
+    alert = client.portal.call(a.camera_alerts.alert, cam, jpeg(), PERSON[:1])
+    assert alert["camera"] == "Entrada" and alert["labels"] == ["person"] and alert["labels_es"] == ["persona"]
+    assert sent and b"Alerta \xc2\xb7 Entrada" in sent[0] and b"Detectado: persona" in sent[0]
+    assert b"42" in sent[0] and b"look:cam1" in sent[0]
+
+    listed = client.get("/api/camera-alerts", headers=admin).json()
+    assert listed[0]["id"] == alert["id"] and "jpg" not in listed[0]
+    photo = client.get(f"/api/camera-alerts/{alert['id']}.jpg", headers=admin)
+    assert photo.status_code == 200 and photo.content[:2] == b"\xff\xd8"
+
+    # Alerts off in Telegram: nothing is sent there
+    client.portal.call(a.store.update, {"telegram": {"alerts": False}})
+    client.portal.call(a.camera_alerts.alert, cam, jpeg(), PERSON[:1])
+    assert len(sent) == 1
+
+
+def test_live_boxes_for_the_displays(client, admin, monkeypatch):
+    import time
+
+    a, cam = setup_camera(client, monkeypatch)
+    a.camera_alerts.latest["cam1"] = (1.0, time.monotonic(), PERSON)
+    out = client.get("/api/cameras/cam1/detections", headers=admin).json()
+    assert out["available"] and [o["label"] for o in out["objects"]] == ["person", "dog"]
+
+
+@respx.mock
+def test_ask_nova_what_is_on_the_camera(client, admin, device, monkeypatch):
+    a, cam = setup_camera(client, monkeypatch)
+    from app.services import gemini
+
+    client.portal.call(a.store.set_secret, gemini.GEMINI_SECRET, "gkey")
+    asked = []
+
+    def answer(request):
+        body = json.loads(request.content)
+        asked.append(body)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "Hay una persona en la puerta con un perro."}]}}]})
+
+    respx.post(url__regex=rf"{GEMINI}/models/.*:generateContent").mock(side_effect=answer)
+    out = client.portal.call(a.run_tool, device["id"], "cameras", {"action": "look", "camera": "entrada", "question": "¿hay alguien?"}, "es")
+    assert out["ok"] and out["description"] == "Hay una persona en la puerta con un perro."
+    assert {"what": "persona", "count": 1} in out["objects"] and out["camera"] == "Entrada"
+    parts = asked[0]["contents"][0]["parts"]
+    assert parts[0]["inline_data"]["mime_type"] == "image/jpeg" and "¿hay alguien?" in parts[1]["text"]
+
+    # Without Gemini: what the detector saw
+    client.portal.call(a.store.set_secret, gemini.GEMINI_SECRET, None)
+    out = client.portal.call(a.run_tool, device["id"], "cameras", {"action": "look"}, "es")
+    assert out["description"] == "En Entrada se ve: 1 persona, 1 perro."
+
+
+@respx.mock
+def test_the_bot_links_a_chat_with_a_code_and_answers_only_linked_chats(client, admin, monkeypatch):
+    from app.context import ctx
+
+    a = ctx().assistant
+    messages = []
+
+    def sent(request):
+        messages.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
+
+    respx.post(f"{TG}/getMe").mock(return_value=httpx.Response(200, json={"ok": True, "result": {"username": "lumi_casa_bot", "first_name": "Lumi"}}))
+    respx.post(f"{TG}/sendMessage").mock(side_effect=sent)
+    respx.post(f"{TG}/sendChatAction").mock(return_value=httpx.Response(200, json={"ok": True, "result": True}))
+
+    r = client.put("/api/admin/telegram/token", json={"value": TOKEN}, headers=admin).json()
+    assert r["has_token"] and r["bot"]["username"] == "lumi_casa_bot" and r["enabled"]
+    respx.post("https://api.telegram.org/bot9:bad/getMe").mock(return_value=httpx.Response(401, json={"ok": False, "description": "Unauthorized"}))
+    bad = client.put("/api/admin/telegram/token", json={"value": "9:bad"}, headers=admin)
+    assert bad.status_code == 400 and "Unauthorized" in bad.json()["detail"]
+
+    stranger = {"message": {"chat": {"id": 7}, "from": {"first_name": "X"}, "text": "enciende las luces"}}
+    client.portal.call(a.telegram._handle, stranger)
+    assert messages[-1]["chat_id"] == 7 and "privado" in messages[-1]["text"]
+
+    code = client.post("/api/admin/telegram/link", headers=admin).json()["code"]
+    client.portal.call(a.telegram._handle, {"message": {"chat": {"id": 42}, "from": {"first_name": "David", "last_name": "R"}, "text": f"/start {code}"}})
+    assert "vinculado" in messages[-2]["text"] and messages[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "cams"
+    status = client.get("/api/admin/telegram", headers=admin).json()
+    assert status["chats"] == [{"id": 42, "name": "David R"}]
+    # The code works once
+    client.portal.call(a.telegram._handle, {"message": {"chat": {"id": 8}, "from": {}, "text": code}})
+    assert "caducó" in messages[-1]["text"]
+
+    # Anything else from a linked chat goes to Nova
+    async def handle_text(device_id, text, language=None, speak=True, follow_up=False):
+        assert speak is False and text == "enciende las luces"
+        return {"reply": "Listo, luces encendidas.", "actions": []}
+
+    monkeypatch.setattr(a, "handle_text", handle_text)
+    client.portal.call(a.telegram._handle, {"message": {"chat": {"id": 42}, "from": {}, "text": "enciende las luces"}})
+    assert messages[-1] == {"chat_id": 42, "text": "Listo, luces encendidas.", "disable_web_page_preview": True}
+
+    client.portal.call(a.telegram._handle, {"message": {"chat": {"id": 42}, "from": {}, "text": "/ayuda"}})
+    assert "/camaras" in messages[-1]["text"]
+
+    assert client.delete("/api/admin/telegram/chats/42", headers=admin).json()["chats"] == []
+
+
+@respx.mock
+def test_bot_buttons_mute_alerts_and_toggle_a_camera(client, admin, monkeypatch):
+    a, cam = setup_camera(client, monkeypatch)
+    link_telegram(client, a)
+    edits = []
+    respx.post(f"{TG}/editMessageText").mock(side_effect=lambda r: (edits.append(json.loads(r.content)), httpx.Response(200, json={"ok": True, "result": {}}))[1])
+    respx.post(f"{TG}/answerCallbackQuery").mock(return_value=httpx.Response(200, json={"ok": True, "result": True}))
+
+    def press(data):
+        client.portal.call(a.telegram._handle, {"callback_query": {"id": "q", "data": data, "message": {"chat": {"id": 42}, "message_id": 5}}})
+
+    press("mute:1")
+    s = client.portal.call(a.store.get)
+    assert s.cameras.alerts_muted_until > 0 and "Silenciadas hasta" in edits[-1]["text"]
+    press("mute:0")
+    assert client.portal.call(a.store.get).cameras.alerts_muted_until == 0
+    press("a:cam:cam1")
+    assert client.portal.call(a.store.get).cameras.items[0]["alerts"] is False
+    assert "Entrada: alertas desactivadas" in json.dumps(edits[-1]["reply_markup"], ensure_ascii=False)

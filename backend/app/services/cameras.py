@@ -596,6 +596,14 @@ class Cameras:
         entry["room"] = (data.get("room") if data.get("room") is not None else entry.get("room", "")).strip()[:48]
         entry["enabled"] = bool(data["enabled"]) if data.get("enabled") is not None else entry.get("enabled", True)
         entry["quality"] = data.get("quality") or entry.get("quality") or "auto"
+        if data.get("alerts") is not None:
+            entry["alerts"] = bool(data["alerts"])
+        if data.get("alert_labels") is not None:
+            from .detector import ALERT_LABELS
+
+            entry["alert_labels"] = [x for x in data["alert_labels"] if x in ALERT_LABELS] or ["person"]
+        entry.setdefault("alerts", False)
+        entry.setdefault("alert_labels", ["person"])
         await self.store.set_secret(secret_key(entry["id"]), json.dumps({"username": user, "password": pw}))
         if old:
             items = [entry if c["id"] == entry["id"] else c for c in items]

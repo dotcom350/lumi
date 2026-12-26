@@ -14,3 +14,4 @@ structlog==24.4.0
 nvidia-riva-client>=2.29  # NVIDIA build.nvidia.com speech recognition (Whisper large-v3 over gRPC)
 keyring==25.6.0
 Pillow==13.0.0
+ai-edge-litert==2.5.0  # camera object detection (services/detector.py)

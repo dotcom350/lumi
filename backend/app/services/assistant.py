@@ -9,6 +9,7 @@ back so the model can phrase an accurate answer.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -26,7 +27,9 @@ from ..config import Config
 from . import chatgpt, codex, gemini, localtime, meta_ai, nvidia, openai_compat, openrouter
 from .calendar import CalendarService
 from .hub import Hub
+from .camera_alerts import CameraAlerts
 from .cameras import CameraError, Cameras
+from .detector import Detector, label_es
 from .led_lights import LedLights, LightsError
 from .markets import MarketError, MarketService
 from .media import MediaError, MediaService
@@ -342,11 +345,15 @@ TOOLS: list[dict[str, Any]] = [
                            "ver la entrada' (show, camera = its name or room; all of them when none is named and there are "
                            "several), 'muéstrame todas las cámaras' (show, no camera), 'quita la cámara' / 'cierra la cámara' "
                            "(close), 'gira la cámara a la izquierda' / 'mueve la cámara arriba' / 'acerca la imagen' (move: "
-                           "left, right, up, down, zoom_in, zoom_out; only cameras that can move), 'qué cámaras hay' (list).",
+                           "left, right, up, down, zoom_in, zoom_out; only cameras that can move), 'qué cámaras hay' (list), "
+                           "'qué ves en la cámara' / 'hay alguien en la entrada?' / 'qué hay en la sala' / 'está el carro afuera?' "
+                           "(look: takes a photo, detects what's in it and describes it; put the question in 'question'). "
+                           "Answer from what look returns, briefly.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["show", "close", "move", "list"]},
+                    "action": {"type": "string", "enum": ["show", "close", "move", "list", "look"]},
+                    "question": {"type": "string", "description": "for look: what was asked about the picture"},
                     "camera": {"type": "string", "description": "the camera's name or room, as said"},
                     "direction": {"type": "string", "enum": ["left", "right", "up", "down", "zoom_in", "zoom_out"]},
                     "seconds": {"type": "number", "description": "how long to turn (0.2-3, default 0.6)"},
@@ -514,6 +521,11 @@ class Assistant:
         self.markets = MarketService()
         self.lights = LedLights(store)
         self.cameras = Cameras(store)
+        self.detector = Detector()
+        self.camera_alerts = CameraAlerts(self)
+        from .telegram import TelegramBot
+
+        self.telegram = TelegramBot(self)
         self._stream_failures: dict[tuple[str, str], float] = {}
         self._history: dict[str, list[dict[str, Any]]] = {}
         self.gateway_models = openai_compat.ModelCache()
@@ -1108,10 +1120,57 @@ class Assistant:
         except LightsError as exc:
             log.info("night mode: lights not turned off: %s", exc)
 
-    async def _t_cameras(self, device_id: str, action: str, camera: str | None = None, direction: str | None = None,
-                         seconds: float | None = None, language: str = "en") -> dict[str, Any]:
+    async def cameras_look(self, camera_id: str | None, question: str | None, language: str, name: str | None = None) -> dict[str, Any]:
+        """A camera's picture now: the things detected in it, and a short description (Gemini)."""
         cams = self.cameras
         try:
+            cam = await cams.get(camera_id) if camera_id else await cams.find(name)
+            jpg = await cams.snapshot(cam["id"])
+        except CameraError as exc:
+            return {"ok": False, "error": str(exc)}
+        settings = await self.store.get()
+        found: list[dict[str, Any]] = []
+        if self.detector.available:
+            try:
+                found = await self.detector.detect(jpg, settings.cameras.min_score)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("detection failed: %s", exc)
+        counts: dict[str, int] = {}
+        for f in found:
+            counts[f["label"]] = counts.get(f["label"], 0) + 1
+        objects = [{"what": label_es(k) if language == "es" else k, "count": n} for k, n in counts.items()]
+        out: dict[str, Any] = {"camera": cam["name"], "objects": objects}
+        key = await self.store.get_secret(gemini.GEMINI_SECRET)
+        if key:
+            es = language == "es"
+            prompt = (
+                ("Eres Nova, la asistente de la casa. Esta es la imagen actual de la cámara «{cam}». "
+                 "Responde en español, en 1 a 3 frases naturales y concretas, sin inventar nada que no se vea. "
+                 "Pregunta: {q}") if es else
+                ("You are Nova, the home assistant. This is the camera «{cam}» right now. Answer in 1 to 3 plain, concrete "
+                 "sentences, without inventing anything not visible. Question: {q}")
+            ).format(cam=cam["name"], q=question or ("¿Qué se ve?" if es else "What is there?"))
+            try:
+                out["description"] = await gemini.describe_image(key, jpg, prompt)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("camera description failed: %s", exc)
+        if not out.get("description"):
+            what = ", ".join(f"{o['count']} {o['what']}" for o in objects)
+            out["description"] = (("En {cam} se ve: {w}." if what else "En {cam} no detecto nada en particular.") if language == "es"
+                                  else ("On {cam}: {w}." if what else "Nothing in particular on {cam}.")).format(cam=cam["name"], w=what)
+        out["camera_id"] = cam["id"]
+        return out
+
+    async def _t_cameras(self, device_id: str, action: str, camera: str | None = None, direction: str | None = None,
+                         seconds: float | None = None, question: str | None = None, language: str = "en") -> dict[str, Any]:
+        cams = self.cameras
+        try:
+            if action == "look":
+                out = await self.cameras_look(None, question, language, name=camera)
+                if out.get("camera_id"):
+                    with contextlib.suppress(Exception):
+                        await self.hub.to_displays(device_id, {"type": "panel", "panel": {"kind": "camera", "cameras": [out["camera_id"]], "focus": out["camera_id"]}})
+                return out
             if action == "list":
                 items = [c for c in await cams.items() if c.get("enabled", True)]
                 return {"cameras": [{"name": c["name"], "room": c.get("room", ""), "can_move": bool(c.get("ptz"))} for c in items]}

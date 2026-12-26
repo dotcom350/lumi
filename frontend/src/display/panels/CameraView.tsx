@@ -1,5 +1,5 @@
-import { ArrowLeft, Cctv, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, VideoOff, X, ZoomIn, ZoomOut } from "lucide-react";
-import { motion } from "motion/react";
+import { ArrowLeft, Cctv, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, ScanSearch, VideoOff, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 
 import { GlassButton } from "@/components/glass/Glass";
@@ -18,19 +18,78 @@ export function useCameras(): CameraItem[] {
   return (items ?? []).filter((c) => c.enabled !== false);
 }
 
+export interface Detected {
+  label: string;
+  label_es: string;
+  score: number;
+  box: [number, number, number, number];
+}
+
+/** What is in a camera's picture now, asked of the server while `on` (about twice a second). */
+function useDetections(cameraId: string, on: boolean): Detected[] {
+  const [found, setFound] = useState<Detected[]>([]);
+  useEffect(() => {
+    if (!on) {
+      setFound([]);
+      return;
+    }
+    let stop = false;
+    let timer = 0;
+    const tick = async () => {
+      try {
+        const r = await api.get<{ available: boolean; objects: Detected[] }>(`/api/cameras/${cameraId}/detections`);
+        if (!stop) setFound(r.objects ?? []);
+      } catch {
+        if (!stop) setFound([]);
+      }
+      if (!stop) timer = window.setTimeout(tick, 550);
+    };
+    void tick();
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [cameraId, on]);
+  return found;
+}
+
 /** Live video from the server (the camera's stream turned into pictures). Reconnects when it drops. */
-function LiveImage({ camera, quality, className, es }: { camera: CameraItem; quality: "low" | "high"; className?: string; es: boolean }) {
+function LiveImage({ camera, quality, className, es, detect = false }: { camera: CameraItem; quality: "low" | "high"; className?: string; es: boolean; detect?: boolean }) {
   const [state, setState] = useState<"loading" | "live" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
   const retry = useRef<number>();
+  const img = useRef<HTMLImageElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const [rect, setRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const found = useDetections(camera.id, detect && state === "live");
 
   useEffect(() => () => clearTimeout(retry.current), []);
   useEffect(() => setState("loading"), [camera.id, quality]);
 
+  // Where the picture really is inside its box (object-contain leaves bands), for the boxes.
+  useEffect(() => {
+    const measure = () => {
+      const el = img.current;
+      const outer = box.current;
+      if (!el || !outer || !el.naturalWidth) return;
+      const W = outer.clientWidth;
+      const H = outer.clientHeight;
+      const scale = Math.min(W / el.naturalWidth, H / el.naturalHeight);
+      const w = el.naturalWidth * scale;
+      const h = el.naturalHeight * scale;
+      setRect({ x: (W - w) / 2, y: (H - h) / 2, w, h });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    if (box.current) ro.observe(box.current);
+    return () => ro.disconnect();
+  }, [state]);
+
   const src = authedUrl(`/api/cameras/${camera.id}/stream.mjpg?quality=${quality}&n=${attempt}`);
   return (
-    <div className={cn("relative overflow-hidden bg-black", className)}>
+    <div ref={box} className={cn("relative overflow-hidden bg-black", className)}>
       <img
+        ref={img}
         key={src}
         src={src}
         alt={camera.name}
@@ -43,6 +102,29 @@ function LiveImage({ camera, quality, className, es }: { camera: CameraItem; qua
         }}
         draggable={false}
       />
+      {rect && found.length > 0 && (
+        <div className="pointer-events-none absolute" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
+          {found.map((f, i) => {
+            const person = f.label === "person";
+            return (
+              <div
+                key={`${f.label}-${i}`}
+                className={cn("absolute rounded-md border-2 transition-all duration-300", person ? "border-amber-300" : "border-sky-400")}
+                style={{ left: `${f.box[0] * 100}%`, top: `${f.box[1] * 100}%`, width: `${f.box[2] * 100}%`, height: `${f.box[3] * 100}%` }}
+              >
+                <span
+                  className={cn(
+                    "absolute -top-6 left-[-2px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs font-semibold text-black",
+                    person ? "bg-amber-300" : "bg-sky-400",
+                  )}
+                >
+                  {es ? f.label_es : f.label} {Math.round(f.score * 100)}%
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
       {state !== "live" && (
         <div className="absolute inset-0 grid place-items-center text-white/70">
           <div className="flex flex-col items-center gap-2 text-sm">
@@ -107,6 +189,12 @@ export function CameraView({ panel, onClose, onChange }: { panel: CameraPanel; o
   const all = useCameras();
   const shown = panel.cameras.length ? all.filter((c) => panel.cameras.includes(c.id)) : all;
   const focus = shown.find((c) => c.id === panel.focus) ?? (shown.length === 1 ? shown[0] : null);
+  const [detect, setDetect] = useState(() => localStorage.getItem("lumi.camera-detect") !== "off");
+  const toggleDetect = () =>
+    setDetect((d) => {
+      localStorage.setItem("lumi.camera-detect", d ? "off" : "on");
+      return !d;
+    });
 
   useEffect(() => {
     const id = window.setTimeout(onClose, AUTO_CLOSE_MS);
@@ -144,6 +232,20 @@ export function CameraView({ panel, onClose, onChange }: { panel: CameraPanel; o
           </h1>
           <button
             type="button"
+            onClick={toggleDetect}
+            aria-pressed={detect}
+            aria-label={es ? "Detección de objetos" : "Object detection"}
+            title={es ? "Detección de objetos" : "Object detection"}
+            className={cn(
+              "absolute right-14 flex h-10 items-center gap-2 rounded-full px-3 text-sm transition",
+              detect ? "bg-white text-black" : "text-white/75 hover:bg-white/10 hover:text-white",
+            )}
+          >
+            <ScanSearch className="h-5 w-5" />
+            <span className="hidden sm:inline">{es ? "Detección" : "Detection"}</span>
+          </button>
+          <button
+            type="button"
             onClick={onClose}
             aria-label={es ? "Cerrar" : "Close"}
             className="absolute right-0 grid h-12 w-12 place-items-center rounded-full text-white/75 transition hover:bg-white/10 hover:text-white"
@@ -161,7 +263,7 @@ export function CameraView({ panel, onClose, onChange }: { panel: CameraPanel; o
           </div>
         ) : focus ? (
           <div className="relative min-h-0 flex-1">
-            <LiveImage camera={focus} quality={focus.quality === "low" ? "low" : "high"} es={es} className="h-full w-full rounded-3xl" />
+            <LiveImage camera={focus} quality={focus.quality === "low" ? "low" : "high"} es={es} detect={detect} className="h-full w-full rounded-3xl" />
             {focus.ptz && (
               <div className="absolute bottom-4 right-4">
                 <PtzPad camera={focus} es={es} />
@@ -178,7 +280,7 @@ export function CameraView({ panel, onClose, onChange }: { panel: CameraPanel; o
                 className="group relative min-h-0 overflow-hidden rounded-3xl text-left ring-1 ring-white/10 transition hover:ring-white/40"
                 aria-label={c.name}
               >
-                <LiveImage camera={c} quality={c.quality === "high" ? "high" : "low"} es={es} className="h-full w-full" />
+                <LiveImage camera={c} quality={c.quality === "high" ? "high" : "low"} es={es} detect={detect} className="h-full w-full" />
                 <span className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/70 to-transparent px-4 pb-3 pt-8 text-base font-medium">
                   {c.name}
                   {c.room && c.room !== c.name ? <span className="ml-2 text-sm text-white/60">{c.room}</span> : null}
@@ -211,5 +313,63 @@ export function CamerasButton() {
     >
       <Cctv className="h-6 w-6" />
     </GlassButton>
+  );
+}
+
+export interface CameraAlert {
+  id: string;
+  camera_id: string;
+  camera: string;
+  labels: string[];
+  labels_es: string[];
+  score: number;
+  at: number;
+}
+
+/** A camera saw something (an alert): a card with the photo for a while; a tap opens the camera. */
+export function CameraAlertCard() {
+  const es = useDisplay((s) => s.settings?.general.language) === "es";
+  const [alert, setAlert] = useState<CameraAlert | null>(null);
+  useEffect(() => {
+    let timer = 0;
+    const on = (e: Event) => {
+      setAlert((e as CustomEvent<CameraAlert>).detail);
+      clearTimeout(timer);
+      timer = window.setTimeout(() => setAlert(null), 15_000);
+    };
+    window.addEventListener("lumi:camera-alert", on);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("lumi:camera-alert", on);
+    };
+  }, []);
+  return (
+    <AnimatePresence>
+      {alert && (
+        <motion.button
+          key={alert.id}
+          type="button"
+          onClick={() => {
+            useDisplay.getState().set({ panel: { kind: "camera", cameras: [alert.camera_id], focus: alert.camera_id }, sleeping: false });
+            setAlert(null);
+          }}
+          className="glass fixed left-1/2 top-[max(1rem,env(safe-area-inset-top))] z-[70] flex w-[min(30rem,92vw)] -translate-x-1/2 items-center gap-4 overflow-hidden rounded-3xl p-3 text-left text-white"
+          initial={{ opacity: 0, y: -24, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -16, scale: 0.97 }}
+          transition={{ type: "spring", stiffness: 360, damping: 30 }}
+        >
+          <img src={authedUrl(`/api/camera-alerts/${alert.id}.jpg`)} alt="" className="h-20 w-32 shrink-0 rounded-2xl object-cover" />
+          <div className="min-w-0">
+            <p className="flex items-center gap-2 text-xs font-medium uppercase tracking-[0.2em] text-amber-300">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-amber-300" />
+              {es ? "Alerta" : "Alert"} · {alert.camera}
+            </p>
+            <p className="mt-1 truncate text-lg font-semibold capitalize">{(es ? alert.labels_es : alert.labels).join(", ")}</p>
+            <p className="text-sm text-white/65">{es ? "Toca para ver la cámara" : "Tap to see the camera"}</p>
+          </div>
+        </motion.button>
+      )}
+    </AnimatePresence>
   );
 }

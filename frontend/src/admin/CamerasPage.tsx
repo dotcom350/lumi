@@ -1,4 +1,4 @@
-import { Cctv, Check, Eye, EyeOff, Loader2, Move, Pencil, Plus, Search, Trash2, Volume2, X } from "lucide-react";
+import { BellRing, Cctv, Check, Eye, EyeOff, Loader2, Move, Pencil, Plus, ScanSearch, Search, Send, Trash2, Volume2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { adminApi, authedUrl } from "@/lib/api";
 import type { CameraItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { Group, Notice, Page } from "./common";
+import { Group, Notice, Page, SliderRow, useSettings } from "./common";
 
 interface Probe {
   ok: boolean;
@@ -27,6 +27,20 @@ const EXAMPLES = [
   { label: "RTSP", value: "rtsp://admin:password@192.168.1.64:554/stream1", hint: "The camera's video address, from its manual or app." },
   { label: "HTTP / MJPEG", value: "http://192.168.1.64/video.mjpg", hint: "Older cameras and phone camera apps. A snapshot address (.jpg) works too." },
   { label: "Just the IP", value: "192.168.1.64", hint: "Lumi looks for ONVIF on the usual ports. Add the user and password below." },
+];
+
+/** What can raise an alert (the detector knows 90 kinds of things; these are the ones worth an alert). */
+const ALERT_KINDS: { id: string; label: string }[] = [
+  { id: "person", label: "Person" },
+  { id: "car", label: "Car" },
+  { id: "truck", label: "Truck" },
+  { id: "motorcycle", label: "Motorcycle" },
+  { id: "bicycle", label: "Bicycle" },
+  { id: "dog", label: "Dog" },
+  { id: "cat", label: "Cat" },
+  { id: "bird", label: "Bird" },
+  { id: "backpack", label: "Backpack" },
+  { id: "suitcase", label: "Suitcase" },
 ];
 
 /** What an address says, shown as the person types it (the password masked). */
@@ -414,6 +428,59 @@ function CameraCard({ cam, onChange }: { cam: CameraItem; onChange: () => void }
           </div>
         )}
         <Facts p={cam} />
+        <div className="space-y-2.5 rounded-xl bg-white/[0.04] p-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="flex items-center gap-1.5 text-sm font-medium">
+                <BellRing className="h-4 w-4" /> Alerts
+              </p>
+              <p className="text-xs text-muted-foreground">The server watches this camera and alerts the displays and Telegram.</p>
+            </div>
+            <Switch checked={!!cam.alerts} onCheckedChange={(v) => void update({ alerts: v })} aria-label="Alerts" />
+          </div>
+          {cam.alerts && (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {ALERT_KINDS.map((k) => {
+                  const labels = cam.alert_labels?.length ? cam.alert_labels : ["person"];
+                  const on = labels.includes(k.id);
+                  return (
+                    <button
+                      key={k.id}
+                      type="button"
+                      onClick={() => {
+                        const next = on ? labels.filter((x) => x !== k.id) : [...labels, k.id];
+                        void update({ alert_labels: next.length ? next : ["person"] });
+                      }}
+                      className={cn("rounded-full px-3 py-1 text-xs transition", on ? "bg-amber-300 text-black" : "bg-white/10 text-white/75 hover:bg-white/15")}
+                    >
+                      {k.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setError(null);
+                  try {
+                    await adminApi.post(`/api/admin/cameras/${cam.id}/test-alert`);
+                  } catch (e) {
+                    setError((e as Error).message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span className="ml-1.5">Send a test alert</span>
+              </Button>
+            </>
+          )}
+        </div>
         {(error || cam.error) && <Notice tone="error">{error || cam.error}</Notice>}
       </div>
     </div>
@@ -462,6 +529,8 @@ export function CamerasPage() {
               Paste the camera's address above. With ONVIF, Lumi finds the video, the qualities and the movement controls by itself.
             </div>
           )}
+          {cams.length > 0 && <DetectionGroup />}
+          {cams.length > 0 && <RecentAlerts />}
           {cams.length > 0 && (
             <div className="grid gap-4 md:grid-cols-2">
               {cams.map((c) => (
@@ -472,5 +541,92 @@ export function CamerasPage() {
         </>
       )}
     </Page>
+  );
+}
+
+/** How sure the detector must be, and how often a camera may alert. */
+function DetectionGroup() {
+  const { settings, update } = useSettings();
+  const c = settings?.cameras;
+  if (!c) return null;
+  const muted = (c.alerts_muted_until ?? 0) * 1000 > Date.now();
+  return (
+    <Group
+      title="Object detection"
+      footer="Detection runs on the server (EfficientDet, 90 kinds of things): live boxes on the displays (the Detection button over a camera), alerts, and Nova can say what a camera sees («¿qué hay en la cámara de la entrada?»)."
+    >
+      <SliderRow
+        label="Certainty"
+        hint="higher means fewer false alerts"
+        value={Math.round((c.min_score ?? 0.55) * 100)}
+        min={35}
+        max={90}
+        step={5}
+        format={(v) => `${v}%`}
+        onChange={(v) => update("cameras", { min_score: v / 100 })}
+      />
+      <SliderRow
+        label="Time between alerts"
+        hint="per camera"
+        value={c.alert_cooldown_s ?? 120}
+        min={30}
+        max={1800}
+        step={30}
+        format={(v) => (v < 60 ? `${v} s` : `${Math.round(v / 60)} min`)}
+        onChange={(v) => update("cameras", { alert_cooldown_s: v })}
+      />
+      {muted && (
+        <div className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+          <span>Alerts paused until {new Date((c.alerts_muted_until ?? 0) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+          <Button size="sm" variant="outline" onClick={() => update("cameras", { alerts_muted_until: 0 })}>
+            Resume now
+          </Button>
+        </div>
+      )}
+    </Group>
+  );
+}
+
+interface AlertItem {
+  id: string;
+  camera: string;
+  labels: string[];
+  score: number;
+  at: number;
+}
+
+function RecentAlerts() {
+  const [items, setItems] = useState<AlertItem[]>([]);
+  useEffect(() => {
+    const load = () => adminApi.get<AlertItem[]>("/api/camera-alerts").then(setItems).catch(() => undefined);
+    void load();
+    const id = window.setInterval(load, 15_000);
+    return () => clearInterval(id);
+  }, []);
+  if (!items.length) return null;
+  return (
+    <Group title="Latest alerts">
+      <div className="flex gap-3 overflow-x-auto p-4">
+        {items.slice(0, 12).map((a) => (
+          <a
+            key={a.id}
+            href={authedUrl(`/api/camera-alerts/${a.id}.jpg`, "admin")}
+            target="_blank"
+            rel="noreferrer"
+            className="w-44 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-black/30"
+          >
+            <img src={authedUrl(`/api/camera-alerts/${a.id}.jpg`, "admin")} alt="" className="aspect-video w-full object-cover" />
+            <div className="p-2 text-xs">
+              <p className="flex items-center gap-1 font-medium capitalize">
+                <ScanSearch className="h-3 w-3" /> {a.labels.join(", ")}
+              </p>
+              <p className="text-muted-foreground">
+                {a.camera} · {new Date(a.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              </p>
+            </div>
+          </a>
+        ))}
+      </div>
+    </Group>
   );
 }

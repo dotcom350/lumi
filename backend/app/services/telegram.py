@@ -1,0 +1,640 @@
+"""The house's Telegram bot: camera alerts with a photo, and the house from the phone.
+
+Set up in Admin > Telegram: the bot's token (from @BotFather) is stored encrypted, and a chat is
+linked with a one-time code sent to the bot (/start 123456). Only linked chats are answered.
+
+  /menu      the control panel: cameras, lights, music, alerts, status
+  /camaras   a photo of each camera, refreshed and turned from its buttons, "what's there?"
+  /luces     on, off, brightness, colors and saved scenes
+  /musica    play, pause, next, previous, volume
+  /alertas   alerts per camera, pause them for a while
+  anything else is said to Nova (as if spoken to the display) and her answer comes back.
+
+Long polling (no public address needed). Buttons edit the message they belong to, so the chat
+stays tidy.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import datetime as dt
+import json
+import logging
+import secrets
+import time
+from typing import TYPE_CHECKING, Any
+
+import httpx
+
+from . import localtime
+from .cameras import CameraError
+from .detector import label_es
+from .led_lights import LightsError
+
+if TYPE_CHECKING:
+    from .assistant import Assistant
+
+log = logging.getLogger("lumi.telegram")
+
+TOKEN_SECRET = "telegram_bot_token"
+API = "https://api.telegram.org"
+LINK_TTL_S = 600
+POLL_S = 50
+
+COLORS = [("Blanco", "White", "blanco"), ("Cálido", "Warm", "cálido"), ("Rojo", "Red", "rojo"), ("Verde", "Green", "verde"),
+          ("Azul", "Blue", "azul"), ("Morado", "Purple", "morado"), ("Rosa", "Pink", "rosa"), ("Naranja", "Orange", "naranja")]
+
+TEXT = {
+    "es": {
+        "title": "Lumi · Panel de control",
+        "private": "Este bot es privado. Para usarlo, abre Lumi Admin > Telegram, pulsa «Vincular un chat» y envía aquí el código.",
+        "linked": "Listo, {name}. Este chat quedó vinculado a Lumi: aquí recibirás las alertas de las cámaras y podrás controlar la casa.",
+        "badcode": "Ese código no es válido o ya caducó. Genera uno nuevo en Lumi Admin > Telegram.",
+        "cameras": "Cámaras", "lights": "Luces", "music": "Música", "alerts": "Alertas", "status": "Estado", "refresh": "Actualizar",
+        "menu": "Menú", "back": "Volver", "on": "Encender", "off": "Apagar", "scenes": "Escenas", "colors": "Colores",
+        "play": "Reproducir", "pause": "Pausa", "next": "Siguiente", "prev": "Anterior", "vol_down": "Vol −", "vol_up": "Vol +",
+        "what": "¿Qué hay?", "photo_now": "Foto nueva", "left": "←", "right": "→", "up": "↑", "down": "↓",
+        "no_cameras": "No hay cámaras configuradas. Agrégalas en Lumi Admin > Cámaras.",
+        "no_lights": "Las luces no están configuradas (Lumi Admin > Integraciones > Luces).",
+        "lights_on": "Encendidas", "lights_off": "Apagadas", "lights_na": "Sin conexión",
+        "nothing_playing": "No suena nada", "playing": "Sonando", "paused": "En pausa",
+        "alerts_on": "Activas", "alerts_muted": "Silenciadas hasta las {t}", "alerts_off": "Desactivadas",
+        "mute1": "Silenciar 1 h", "mute8": "Silenciar 8 h", "resume": "Reanudar",
+        "cam_alerts_on": "{name}: alertas activadas", "cam_alerts_off": "{name}: alertas desactivadas",
+        "alert": "Alerta · {camera}", "seen": "Detectado: {what}", "at": "Hora: {t}",
+        "seen_now": "Ahora se ve: {what}", "seen_none": "No se detecta nada en particular",
+        "thinking": "Pensando…", "error": "No pude hacerlo: {e}", "test": "Mensaje de prueba de Lumi. Las alertas llegarán a este chat.",
+        "help": ("Esto es lo que puedo hacer:\n\n"
+                 "/menu · el panel de control\n/camaras · fotos de las cámaras\n/luces · encender, apagar, colores y escenas\n"
+                 "/musica · reproducir, pausar, volumen\n/alertas · alertas de las cámaras\n/estado · cómo está la casa\n\n"
+                 "También puedes escribirme como le hablas a Nova: «enciende las luces en azul», «pon música relajante», "
+                 "«¿qué ves en la cámara de la sala?»."),
+        "commands": [("menu", "Panel de control"), ("camaras", "Fotos de las cámaras"), ("luces", "Controlar las luces"),
+                     ("musica", "Controlar la música"), ("alertas", "Alertas de las cámaras"), ("estado", "Cómo está la casa"),
+                     ("ayuda", "Qué puedo hacer")],
+    },
+    "en": {
+        "title": "Lumi · Control panel",
+        "private": "This bot is private. To use it, open Lumi Admin > Telegram, press «Link a chat» and send the code here.",
+        "linked": "Done, {name}. This chat is linked to Lumi: camera alerts arrive here and you can control the house.",
+        "badcode": "That code is wrong or expired. Make a new one in Lumi Admin > Telegram.",
+        "cameras": "Cameras", "lights": "Lights", "music": "Music", "alerts": "Alerts", "status": "Status", "refresh": "Refresh",
+        "menu": "Menu", "back": "Back", "on": "On", "off": "Off", "scenes": "Scenes", "colors": "Colors",
+        "play": "Play", "pause": "Pause", "next": "Next", "prev": "Previous", "vol_down": "Vol −", "vol_up": "Vol +",
+        "what": "What's there?", "photo_now": "New photo", "left": "←", "right": "→", "up": "↑", "down": "↓",
+        "no_cameras": "No cameras yet. Add them in Lumi Admin > Cameras.",
+        "no_lights": "The lights are not set up (Lumi Admin > Integrations > Lights).",
+        "lights_on": "On", "lights_off": "Off", "lights_na": "Not connected",
+        "nothing_playing": "Nothing playing", "playing": "Playing", "paused": "Paused",
+        "alerts_on": "On", "alerts_muted": "Muted until {t}", "alerts_off": "Off",
+        "mute1": "Mute 1 h", "mute8": "Mute 8 h", "resume": "Resume",
+        "cam_alerts_on": "{name}: alerts on", "cam_alerts_off": "{name}: alerts off",
+        "alert": "Alert · {camera}", "seen": "Seen: {what}", "at": "Time: {t}",
+        "seen_now": "In view now: {what}", "seen_none": "Nothing in particular in view",
+        "thinking": "Thinking…", "error": "I couldn't do it: {e}", "test": "Test message from Lumi. Alerts will arrive in this chat.",
+        "help": ("Here is what I can do:\n\n"
+                 "/menu · the control panel\n/camaras · camera photos\n/luces · lights on, off, colors and scenes\n"
+                 "/musica · play, pause, volume\n/alertas · camera alerts\n/estado · how the house is\n\n"
+                 "You can also write to me as you talk to Nova: «turn the lights blue», «play relaxing music», "
+                 "«what do you see on the living room camera?»."),
+        "commands": [("menu", "Control panel"), ("camaras", "Camera photos"), ("luces", "Control the lights"),
+                     ("musica", "Control the music"), ("alertas", "Camera alerts"), ("estado", "How the house is"),
+                     ("ayuda", "What I can do")],
+    },
+}
+
+
+class TelegramError(Exception):
+    pass
+
+
+def kb(rows: list[list[tuple[str, str]]]) -> dict[str, Any]:
+    return {"inline_keyboard": [[{"text": t, "callback_data": d[:64]} for t, d in row] for row in rows if row]}
+
+
+class TelegramBot:
+    def __init__(self, assistant: Assistant) -> None:
+        self.a = assistant
+        self._task: asyncio.Task | None = None
+        self._codes: dict[str, float] = {}
+        self._offset = 0
+        self.me: dict[str, Any] | None = None
+        self.error = ""
+        self._commands_for: str = ""
+
+    # ---------------------------------------------------------------- setup
+    async def token(self) -> str:
+        return (await self.a.store.get_secret(TOKEN_SECRET)) or ""
+
+    async def call(self, method: str, data: dict[str, Any] | None = None, files: dict[str, Any] | None = None,
+                   timeout: float = 20, token: str | None = None) -> Any:
+        tok = token if token is not None else await self.token()
+        if not tok:
+            raise TelegramError("No bot token")
+        url = f"{API}/bot{tok}/{method}"
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            if files:
+                form = {k: (json.dumps(v) if isinstance(v, (dict, list)) else str(v)) for k, v in (data or {}).items()}
+                r = await client.post(url, data=form, files=files)
+            else:
+                r = await client.post(url, json=data or {})
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise TelegramError(f"HTTP {r.status_code}") from e
+        if not body.get("ok"):
+            raise TelegramError(body.get("description") or f"HTTP {r.status_code}")
+        return body.get("result")
+
+    async def check(self, token: str) -> dict[str, Any]:
+        """The bot behind a token (raises when the token is wrong)."""
+        return await self.call("getMe", token=token, timeout=10)
+
+    def new_link_code(self) -> str:
+        now = time.time()
+        self._codes = {c: t for c, t in self._codes.items() if t > now}
+        code = f"{secrets.randbelow(900000) + 100000}"
+        self._codes[code] = now + LINK_TTL_S
+        return code
+
+    async def status(self) -> dict[str, Any]:
+        tok = await self.token()
+        s = (await self.a.store.get()).telegram
+        bot = None
+        if tok:
+            try:
+                bot = self.me or await self.check(tok)
+                self.me = bot
+            except TelegramError as e:
+                self.error = str(e)
+        return {"has_token": bool(tok), "bot": {"username": bot.get("username"), "name": bot.get("first_name")} if bot else None,
+                "error": self.error if tok and not bot else "", "running": bool(self._task and not self._task.done()),
+                **s.model_dump()}
+
+    def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run())
+
+    async def close(self) -> None:
+        if self._task:
+            self._task.cancel()
+
+    def reset(self) -> None:
+        """The token changed: look the bot up again."""
+        self.me = None
+        self.error = ""
+        self._commands_for = ""
+        self._offset = 0
+
+    # ---------------------------------------------------------------- helpers
+    async def _lang(self) -> str:
+        return (await self.a.store.get()).telegram.language
+
+    async def _t(self) -> dict[str, Any]:
+        return TEXT[await self._lang()]
+
+    async def _device(self) -> str:
+        s = await self.a.store.get()
+        if s.telegram.device_id:
+            return s.telegram.device_id
+        devices = await self.a.hub.list_devices()
+        return devices[0].id if devices else ""
+
+    async def _now_text(self, ts: float | None = None) -> str:
+        settings = await self.a.store.get()
+        zone = localtime.cached_zone(settings)
+        t = dt.datetime.fromtimestamp(ts or time.time(), zone) if zone else dt.datetime.fromtimestamp(ts or time.time())
+        return localtime.time_text(t, settings.general.clock_format)
+
+    async def _chats(self) -> list[int]:
+        return [int(c["id"]) for c in (await self.a.store.get()).telegram.chats]
+
+    async def _allowed(self, chat_id: int) -> bool:
+        return chat_id in await self._chats()
+
+    async def send(self, chat_id: int, text: str, markup: dict[str, Any] | None = None) -> Any:
+        data: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+        if markup:
+            data["reply_markup"] = markup
+        return await self.call("sendMessage", data)
+
+    async def edit(self, chat_id: int, message_id: int, text: str, markup: dict[str, Any] | None = None, photo: bool = False) -> None:
+        data: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id}
+        if markup:
+            data["reply_markup"] = markup
+        try:
+            if photo:
+                await self.call("editMessageCaption", {**data, "caption": text})
+            else:
+                await self.call("editMessageText", {**data, "text": text, "disable_web_page_preview": True})
+        except TelegramError as e:
+            if "not modified" not in str(e):
+                raise
+
+    async def send_photo(self, chat_id: int, jpg: bytes, caption: str, markup: dict[str, Any] | None = None) -> Any:
+        data: dict[str, Any] = {"chat_id": chat_id, "caption": caption}
+        if markup:
+            data["reply_markup"] = markup
+        return await self.call("sendPhoto", data, files={"photo": ("camera.jpg", jpg, "image/jpeg")}, timeout=40)
+
+    async def replace_photo(self, chat_id: int, message_id: int, jpg: bytes, caption: str, markup: dict[str, Any] | None = None) -> None:
+        data: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id,
+                                "media": {"type": "photo", "media": "attach://photo", "caption": caption}}
+        if markup:
+            data["reply_markup"] = markup
+        await self.call("editMessageMedia", data, files={"photo": ("camera.jpg", jpg, "image/jpeg")}, timeout=40)
+
+    # ---------------------------------------------------------------- alerts
+    async def send_alert(self, alert: dict[str, Any], photo: bytes) -> None:
+        s = (await self.a.store.get()).telegram
+        if not s.enabled or not s.alerts or not s.chats or not await self.token():
+            return
+        T = TEXT[s.language]
+        what = ", ".join(alert["labels_es"] if s.language == "es" else alert["labels"])
+        caption = f"{T['alert'].format(camera=alert['camera'])}\n{T['seen'].format(what=what)}\n{T['at'].format(t=await self._now_text(alert['at']))}"
+        markup = kb([[(T["photo_now"], f"cam:{alert['camera_id']}"), (T["what"], f"look:{alert['camera_id']}")],
+                     [(T["mute1"], "mute:1"), (T["alerts"], "alerts")]])
+        for chat in s.chats:
+            try:
+                await self.send_photo(int(chat["id"]), photo, caption, markup)
+            except TelegramError as e:
+                log.warning("telegram alert to %s failed: %s", chat.get("name"), e)
+
+    async def test(self) -> int:
+        T = await self._t()
+        sent = 0
+        for chat in await self._chats():
+            await self.send(chat, T["test"], kb([[(T["menu"], "menu")]]))
+            sent += 1
+        return sent
+
+    # ---------------------------------------------------------------- polling
+    async def _run(self) -> None:
+        while True:
+            try:
+                s = (await self.a.store.get()).telegram
+                tok = await self.token()
+                if not s.enabled or not tok:
+                    await asyncio.sleep(5)
+                    continue
+                if self._commands_for != tok + s.language:
+                    await self._setup(s.language)
+                    self._commands_for = tok + s.language
+                updates = await self.call("getUpdates", {"offset": self._offset, "timeout": POLL_S,
+                                                         "allowed_updates": ["message", "callback_query"]}, timeout=POLL_S + 10)
+                self.error = ""
+                for u in updates or []:
+                    self._offset = max(self._offset, int(u["update_id"]) + 1)
+                    asyncio.create_task(self._handle(u))
+            except asyncio.CancelledError:
+                raise
+            except TelegramError as e:
+                self.error = str(e)
+                log.warning("telegram: %s", e)
+                await asyncio.sleep(30 if "Unauthorized" in str(e) or "Not Found" in str(e) else 5)
+            except Exception as e:  # noqa: BLE001
+                self.error = type(e).__name__
+                log.warning("telegram polling: %s", e)
+                await asyncio.sleep(5)
+
+    async def _setup(self, language: str) -> None:
+        with contextlib.suppress(TelegramError):
+            self.me = await self.call("getMe")
+            await self.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in TEXT[language]["commands"]]})
+            await self.call("setMyDescription", {"description": "Lumi: alertas de cámaras y control de la casa." if language == "es"
+                                                 else "Lumi: camera alerts and control of the house."})
+            await self.call("setMyShortDescription", {"short_description": "Asistente de la casa Lumi" if language == "es" else "Lumi home assistant"})
+
+    async def _handle(self, u: dict[str, Any]) -> None:
+        try:
+            if "callback_query" in u:
+                await self._on_button(u["callback_query"])
+            elif "message" in u:
+                await self._on_message(u["message"])
+        except Exception as e:  # noqa: BLE001
+            log.warning("telegram update failed: %s", e)
+
+    # ---------------------------------------------------------------- messages
+    async def _on_message(self, m: dict[str, Any]) -> None:
+        chat_id = int(m["chat"]["id"])
+        text = (m.get("text") or "").strip()
+        T = await self._t()
+        if not await self._allowed(chat_id):
+            code = text.split()[-1] if text else ""
+            if code.isdigit() and self._codes.get(code, 0) > time.time():
+                self._codes.pop(code, None)
+                who = m.get("from", {})
+                name = " ".join(x for x in (who.get("first_name"), who.get("last_name")) if x) or who.get("username") or str(chat_id)
+                s = await self.a.store.get()
+                chats = [c for c in s.telegram.chats if int(c["id"]) != chat_id] + [{"id": chat_id, "name": name}]
+                await self.a.store.update({"telegram": {"chats": chats}})
+                await self.send(chat_id, T["linked"].format(name=name.split()[0]))
+                await self.menu(chat_id)
+            elif code.isdigit():
+                await self.send(chat_id, T["badcode"])
+            else:
+                await self.send(chat_id, T["private"])
+            return
+        if not text:
+            return
+        cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        if cmd in ("/start", "/menu"):
+            await self.menu(chat_id)
+        elif cmd in ("/camaras", "/cameras", "/foto", "/photo"):
+            await self.cameras_menu(chat_id, photos=True)
+        elif cmd in ("/luces", "/lights"):
+            await self.lights_menu(chat_id)
+        elif cmd in ("/musica", "/music"):
+            await self.music_menu(chat_id)
+        elif cmd in ("/alertas", "/alerts"):
+            await self.alerts_menu(chat_id)
+        elif cmd in ("/estado", "/status"):
+            await self.send(chat_id, await self.status_text(), kb([[(T["menu"], "menu")]]))
+        elif cmd in ("/ayuda", "/help"):
+            await self.send(chat_id, T["help"], kb([[(T["menu"], "menu")]]))
+        else:
+            await self.ask_nova(chat_id, text)
+
+    async def ask_nova(self, chat_id: int, text: str) -> None:
+        T = await self._t()
+        device = await self._device()
+        with contextlib.suppress(TelegramError):
+            await self.call("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+        out: dict[str, Any] = {}
+        try:
+            out = await self.a.handle_text(device, text, language=await self._lang(), speak=False)
+            reply = (out.get("reply") or "").strip() or "OK"
+        except Exception as e:  # noqa: BLE001
+            reply = T["error"].format(e=e)
+        await self.send(chat_id, reply)
+        # A camera Nova showed or looked at: its photo here too.
+        for act in out.get("actions") or []:
+            args = act.get("args") or {}
+            if act.get("tool") == "cameras" and args.get("action") in ("show", "look"):
+                with contextlib.suppress(Exception):
+                    cam = await self.a.cameras.find(args.get("camera"))
+                    await self.camera_photo(chat_id, cam["id"])
+                break
+
+    # ---------------------------------------------------------------- screens
+    async def status_text(self) -> str:
+        T = await self._t()
+        lang = await self._lang()
+        lines = [T["title"], ""]
+        settings = await self.a.store.get()
+        if await self.a.lights.configured():
+            try:
+                st = await self.a.lights.state(lang)
+                if st.get("connected") is False:
+                    lights = T["lights_na"]
+                elif st.get("power"):
+                    lights = f"{T['lights_on']} · {st.get('brightness', '?')}%"
+                else:
+                    lights = T["lights_off"]
+            except LightsError:
+                lights = T["lights_na"]
+            lines.append(f"{T['lights']}: {lights}")
+        np = self.a.media.now_playing(await self._device())
+        if np and np.get("title"):
+            state = T["paused"] if np.get("status") == "paused" else T["playing"]
+            artist = f" · {np['artist']}" if np.get("artist") else ""
+            lines.append(f"{T['music']}: {state} · {np['title']}{artist}")
+        else:
+            lines.append(f"{T['music']}: {T['nothing_playing']}")
+        cams = [c for c in settings.cameras.items if c.get("enabled", True)]
+        if cams:
+            lines.append(f"{T['cameras']}: {', '.join(c['name'] for c in cams)}")
+        lines.append(f"{T['alerts']}: {await self._alerts_state()}")
+        return "\n".join(lines)
+
+    async def _alerts_state(self) -> str:
+        T = await self._t()
+        s = await self.a.store.get()
+        if not s.telegram.alerts or not any(c.get("alerts") for c in s.cameras.items):
+            return T["alerts_off"]
+        if s.cameras.alerts_muted_until > time.time():
+            return T["alerts_muted"].format(t=await self._now_text(s.cameras.alerts_muted_until))
+        return T["alerts_on"]
+
+    def _menu_kb(self, T: dict[str, Any]) -> dict[str, Any]:
+        return kb([[(T["cameras"], "cams"), (T["lights"], "lights")],
+                   [(T["music"], "music"), (T["alerts"], "alerts")],
+                   [(T["refresh"], "menu")]])
+
+    async def menu(self, chat_id: int, message_id: int | None = None) -> None:
+        T = await self._t()
+        text = await self.status_text()
+        if message_id:
+            await self.edit(chat_id, message_id, text, self._menu_kb(T))
+        else:
+            await self.send(chat_id, text, self._menu_kb(T))
+
+    async def cameras_menu(self, chat_id: int, message_id: int | None = None, photos: bool = False) -> None:
+        T = await self._t()
+        cams = [c for c in await self.a.cameras.items() if c.get("enabled", True)]
+        if not cams:
+            await (self.edit(chat_id, message_id, T["no_cameras"], kb([[(T["menu"], "menu")]])) if message_id
+                   else self.send(chat_id, T["no_cameras"]))
+            return
+        if photos or len(cams) == 1:
+            for c in cams:
+                await self.camera_photo(chat_id, c["id"])
+            return
+        markup = kb([[(c["name"], f"cam:{c['id']}")] for c in cams] + [[(T["menu"], "menu")]])
+        if message_id:
+            await self.edit(chat_id, message_id, T["cameras"], markup)
+        else:
+            await self.send(chat_id, T["cameras"], markup)
+
+    async def _camera_view(self, camera_id: str) -> tuple[bytes, str, dict[str, Any]]:
+        T = await self._t()
+        lang = await self._lang()
+        cam = await self.a.cameras.get(camera_id)
+        jpg = await self.a.cameras.snapshot(camera_id)
+        found: list[dict[str, Any]] = []
+        if self.a.detector.available:
+            with contextlib.suppress(Exception):
+                found = await self.a.detector.detect(jpg, (await self.a.store.get()).cameras.min_score)
+        if found:
+            from .detector import draw
+
+            jpg = await asyncio.to_thread(draw, jpg, found, lang == "es")
+        names = sorted({f["label"] for f in found})
+        what = ", ".join(label_es(n) if lang == "es" else n for n in names)
+        caption = f"{cam['name']} · {await self._now_text()}\n" + (T["seen_now"].format(what=what) if names else T["seen_none"])
+        rows: list[list[tuple[str, str]]] = [[(T["photo_now"], f"cam:{camera_id}"), (T["what"], f"look:{camera_id}")]]
+        if cam.get("ptz"):
+            rows.append([(T["left"], f"ptz:{camera_id}:left"), (T["up"], f"ptz:{camera_id}:up"),
+                         (T["down"], f"ptz:{camera_id}:down"), (T["right"], f"ptz:{camera_id}:right")])
+        rows.append([(T["menu"], "menu")])
+        return jpg, caption, kb(rows)
+
+    async def camera_photo(self, chat_id: int, camera_id: str, message_id: int | None = None) -> None:
+        T = await self._t()
+        try:
+            jpg, caption, markup = await self._camera_view(camera_id)
+        except CameraError as e:
+            await self.send(chat_id, T["error"].format(e=e))
+            return
+        if message_id:
+            await self.replace_photo(chat_id, message_id, jpg, caption, markup)
+        else:
+            await self.send_photo(chat_id, jpg, caption, markup)
+
+    async def lights_menu(self, chat_id: int, message_id: int | None = None, note: str = "") -> None:
+        T = await self._t()
+        lang = await self._lang()
+        if not await self.a.lights.configured():
+            await (self.edit(chat_id, message_id, T["no_lights"], kb([[(T["menu"], "menu")]])) if message_id
+                   else self.send(chat_id, T["no_lights"]))
+            return
+        try:
+            info = await self.a.lights.options(lang)
+            st = await self.a.lights.state(lang)
+        except LightsError as e:
+            info, st = {}, {"connected": False, "error": str(e)}
+        if st.get("connected") is False:
+            state = T["lights_na"]
+        elif st.get("power"):
+            state = f"{T['lights_on']} · {st.get('brightness', '?')}%"
+        else:
+            state = T["lights_off"]
+        text = f"{T['lights']}: {state}" + (f"\n{note}" if note else "")
+        scenes = list((info.get("scenes") or {}).keys())[:8]
+        rows = [[(T["on"], "l:on"), (T["off"], "l:off")],
+                [("25%", "l:b:25"), ("50%", "l:b:50"), ("75%", "l:b:75"), ("100%", "l:b:100")],
+                [(es if lang == "es" else en, f"l:c:{v}") for es, en, v in COLORS[:4]],
+                [(es if lang == "es" else en, f"l:c:{v}") for es, en, v in COLORS[4:]]]
+        for i in range(0, len(scenes), 3):
+            rows.append([(n, f"l:s:{n}") for n in scenes[i : i + 3]])
+        rows.append([(T["refresh"], "lights"), (T["menu"], "menu")])
+        if message_id:
+            await self.edit(chat_id, message_id, text, kb(rows))
+        else:
+            await self.send(chat_id, text, kb(rows))
+
+    async def music_menu(self, chat_id: int, message_id: int | None = None, note: str = "") -> None:
+        T = await self._t()
+        np = self.a.media.now_playing(await self._device())
+        if np and np.get("title"):
+            state = T["paused"] if np.get("status") == "paused" else T["playing"]
+            text = f"{T['music']}: {state}\n{np['title']}" + (f"\n{np['artist']}" if np.get("artist") else "")
+            playing = np.get("status") != "paused"
+        else:
+            text, playing = f"{T['music']}: {T['nothing_playing']}", False
+        if note:
+            text += f"\n\n{note}"
+        rows = [[(T["prev"], "m:previous"), (T["pause"] if playing else T["play"], "m:pause" if playing else "m:play"), (T["next"], "m:next")],
+                [(T["vol_down"], "m:vol:-10"), (T["vol_up"], "m:vol:10")],
+                [(T["refresh"], "music"), (T["menu"], "menu")]]
+        if message_id:
+            await self.edit(chat_id, message_id, text, kb(rows))
+        else:
+            await self.send(chat_id, text, kb(rows))
+
+    async def alerts_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        T = await self._t()
+        s = await self.a.store.get()
+        text = f"{T['alerts']}: {await self._alerts_state()}"
+        rows = [[(T["cam_alerts_on" if c.get("alerts") else "cam_alerts_off"].format(name=c["name"]), f"a:cam:{c['id']}")]
+                for c in s.cameras.items if c.get("enabled", True)]
+        rows.append([(T["mute1"], "mute:1"), (T["mute8"], "mute:8"), (T["resume"], "mute:0")])
+        rows.append([(T["menu"], "menu")])
+        if message_id:
+            await self.edit(chat_id, message_id, text, kb(rows))
+        else:
+            await self.send(chat_id, text, kb(rows))
+
+    # ---------------------------------------------------------------- buttons
+    async def _on_button(self, q: dict[str, Any]) -> None:
+        chat_id = int(q["message"]["chat"]["id"])
+        mid = int(q["message"]["message_id"])
+        is_photo = bool(q["message"].get("photo"))
+        data = q.get("data", "")
+        T = await self._t()
+        lang = await self._lang()
+        if not await self._allowed(chat_id):
+            await self.call("answerCallbackQuery", {"callback_query_id": q["id"], "text": T["private"][:190], "show_alert": True})
+            return
+        toast = ""
+        try:
+            head, _, rest = data.partition(":")
+            # Buttons under a photo answer in a new message (a photo can't become a menu).
+            target = None if is_photo else mid
+            if head == "menu":
+                await self.menu(chat_id, target)
+            elif head == "cams":
+                await self.cameras_menu(chat_id, target)
+            elif head == "cam":
+                await self.call("answerCallbackQuery", {"callback_query_id": q["id"]})
+                await self.camera_photo(chat_id, rest, mid if is_photo else None)
+                return
+            elif head == "look":
+                await self.call("answerCallbackQuery", {"callback_query_id": q["id"], "text": T["thinking"]})
+                await self.call("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+                out = await self.a.cameras_look(rest, None, lang)
+                await self.send(chat_id, out.get("description") or out.get("error") or T["seen_none"])
+                return
+            elif head == "ptz":
+                cid, _, direction = rest.partition(":")
+                await self.a.cameras.move(cid, direction, 0.6)
+                await asyncio.sleep(0.8)
+                await self.camera_photo(chat_id, cid, mid)
+            elif head == "lights":
+                await self.lights_menu(chat_id, target)
+            elif head == "l":
+                await self._lights_button(rest, lang)
+                await self.lights_menu(chat_id, target)
+            elif head == "music":
+                await self.music_menu(chat_id, target)
+            elif head == "m":
+                device = await self._device()
+                if rest.startswith("vol:"):
+                    out = await self.a.run_tool(device, "set_volume", {"change": int(rest[4:])}, lang)
+                else:
+                    out = await self.a.run_tool(device, "media_control", {"action": rest}, lang)
+                if not out.get("ok", True):
+                    toast = str(out.get("error", ""))[:190]
+                await asyncio.sleep(0.6)
+                await self.music_menu(chat_id, target)
+            elif head == "alerts":
+                await self.alerts_menu(chat_id, target)
+            elif head == "a":
+                cid = rest.partition(":")[2]
+                items = await self.a.cameras.items()
+                for c in items:
+                    if c["id"] == cid:
+                        c["alerts"] = not c.get("alerts")
+                        c.setdefault("alert_labels", ["person"])
+                await self.a.store.update({"cameras": {"items": items}})
+                await self.alerts_menu(chat_id, target)
+            elif head == "mute":
+                hours = int(rest or 0)
+                await self.a.store.update({"cameras": {"alerts_muted_until": time.time() + hours * 3600 if hours else 0}})
+                await self.alerts_menu(chat_id, target)
+        except (CameraError, LightsError, TelegramError) as e:
+            toast = str(e)[:190]
+        except Exception as e:  # noqa: BLE001
+            log.warning("telegram button %s: %s", data, e)
+            toast = T["error"].format(e=type(e).__name__)
+        with contextlib.suppress(TelegramError):
+            await self.call("answerCallbackQuery", {"callback_query_id": q["id"], **({"text": toast, "show_alert": True} if toast else {})})
+
+    async def _lights_button(self, rest: str, lang: str) -> None:
+        lights = self.a.lights
+        kind, _, value = rest.partition(":")
+        if kind == "on":
+            state = await lights.change({"power": True}, lang)
+        elif kind == "off":
+            state = await lights.change({"power": False}, lang)
+        elif kind == "b":
+            state = await lights.change({"brightness": int(value), "power": True}, lang)
+        elif kind == "c":
+            state = await lights.change({"color": value}, lang)
+        elif kind == "s":
+            state = await lights.change({"scene": value}, lang)
+        else:
+            return
+        with contextlib.suppress(Exception):
+            await self.a.lights_changed(state if isinstance(state, dict) else {})

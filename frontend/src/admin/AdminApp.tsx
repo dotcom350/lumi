@@ -1,4 +1,4 @@
-import { AudioLines, Blocks, Cctv, Sparkles, Loader2, LogOut, Menu, MonitorSmartphone, Palette, Server, SlidersHorizontal, Speaker, Tablet, X } from "lucide-react";
+import { AudioLines, Blocks, Cctv, Send, Sparkles, Loader2, LogOut, Menu, MonitorSmartphone, Palette, Server, SlidersHorizontal, Speaker, Tablet, X } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 
@@ -15,6 +15,7 @@ import { KiosksPage } from "./KiosksPage";
 import { AppearancePage, AudioPage, GeneralPage, VoicePage } from "./SettingsPages";
 import { SkillsPage } from "./SkillsPage";
 import { SystemPage } from "./SystemPage";
+import { TelegramPage } from "./TelegramPage";
 
 const NAV = [
   { to: "general", label: "General", icon: SlidersHorizontal },
@@ -24,6 +25,7 @@ const NAV = [
   { to: "skills", label: "Skills", icon: Sparkles },
   { to: "integrations", label: "Integrations", icon: Blocks },
   { to: "cameras", label: "Cameras", icon: Cctv },
+  { to: "telegram", label: "Telegram", icon: Send },
   { to: "devices", label: "Devices", icon: MonitorSmartphone },
   { to: "kiosks", label: "Kiosks", icon: Tablet },
   { to: "system", label: "System", icon: Server },
@@ -131,6 +133,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
               <Route path="skills" element={<SkillsPage />} />
               <Route path="integrations" element={<IntegrationsPage />} />
               <Route path="cameras" element={<CamerasPage />} />
+              <Route path="telegram" element={<TelegramPage />} />
               <Route path="devices" element={<DevicesPage />} />
               <Route path="kiosks" element={<KiosksPage />} />
               <Route path="system" element={<SystemPage />} />

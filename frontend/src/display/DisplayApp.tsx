@@ -24,7 +24,7 @@ import { MarketView } from "./panels/MarketView";
 import { ReadingView } from "./panels/ReadingView";
 import { GestureBadge, HandControl } from "./gestures/HandControl";
 import { LIGHTS_EVENT, LightsButton } from "./LightsControl";
-import { CameraView, CamerasButton } from "./panels/CameraView";
+import { CameraAlertCard, CameraView, CamerasButton } from "./panels/CameraView";
 import { NightButton } from "./NightControl";
 import { TimersOverlay } from "./TimersOverlay";
 import { voiceListener } from "./wake/listener";
@@ -138,6 +138,10 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
             break;
           case "lights":
             window.dispatchEvent(new CustomEvent(LIGHTS_EVENT, { detail: msg.state }));
+            break;
+          case "camera_alert":
+            set({ sleeping: false });
+            window.dispatchEvent(new CustomEvent("lumi:camera-alert", { detail: msg.alert }));
             break;
           case "night_rest":
             window.dispatchEvent(new Event("lumi:rest"));
@@ -424,6 +428,7 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
       <WakeWord lang={lang} send={send} />
       <AssistantOverlay lang={lang} />
       <Toast />
+      <CameraAlertCard />
 
       {s.status !== "open" && s.status !== "connecting" && (
         <div className="glass-pill fixed left-1/2 top-[max(0.75rem,env(safe-area-inset-top))] z-50 -translate-x-1/2 px-4 py-2 text-sm text-white/85" role="status">

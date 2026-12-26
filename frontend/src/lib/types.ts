@@ -95,6 +95,16 @@ export interface Settings {
   };
   cameras?: {
     items: CameraItem[];
+    min_score?: number;
+    alert_cooldown_s?: number;
+    alerts_muted_until?: number;
+  };
+  telegram?: {
+    enabled: boolean;
+    chats: { id: number; name: string }[];
+    device_id: string;
+    alerts: boolean;
+    language: "es" | "en";
   };
 }
 
@@ -112,6 +122,9 @@ export interface CameraItem {
   enabled: boolean;
   quality: "auto" | "low" | "high";
   http_kind?: string;
+  /** Watched by the server: an alert when one of alert_labels appears. */
+  alerts?: boolean;
+  alert_labels?: string[];
   /** Admin only. */
   username?: string;
   has_password?: boolean;

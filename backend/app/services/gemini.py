@@ -262,6 +262,22 @@ async def chat(key: str, model: str, messages: list[dict[str, Any]], tools: list
     return msg
 
 
+async def describe_image(key: str, jpg: bytes, prompt: str, model: str = "", timeout: float = 30) -> str:
+    """What a picture shows, in answer to ``prompt`` (a camera's photo: "what's there?")."""
+    body = {
+        "contents": [{"role": "user", "parts": [
+            {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpg).decode()}},
+            {"text": prompt},
+        ]}],
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 400},
+    }
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await _send(client, "POST", f"{GEMINI_API}/models/{model or CHAT_MODEL}:generateContent", key, json=body)
+    if resp.status_code != 200:
+        raise _error(resp)
+    return _text(resp.json()).strip()
+
+
 async def transcribe(key: str, wav: bytes, model: str = "", timeout: float = 20) -> str:
     body = {
         "contents": [{"role": "user", "parts": [

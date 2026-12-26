@@ -1001,3 +1001,30 @@ async def camera_move(camera_id: str, body: CameraMoveBody, _: Principal = Depen
     except CameraError as e:
         raise _camera_error(e) from e
     return {"ok": True}
+
+
+@router.get("/cameras/{camera_id}/detections")
+async def camera_detections(camera_id: str, _: Principal = Depends(require_device_or_admin)) -> dict[str, Any]:
+    """What is in the camera's picture now: label, score and box (parts of the picture), for live boxes."""
+    from ..services.cameras import CameraError
+
+    a = ctx().assistant
+    if not a.detector.available:
+        return {"available": False, "objects": []}
+    try:
+        return {"available": True, "objects": await a.camera_alerts.detections(camera_id)}
+    except CameraError as e:
+        raise _camera_error(e) from e
+
+
+@router.get("/camera-alerts")
+async def camera_alerts_list(_: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    return ctx().assistant.camera_alerts.list()
+
+
+@router.get("/camera-alerts/{alert_id}.jpg")
+async def camera_alert_photo(alert_id: str, _: Principal = Depends(require_device_or_admin)) -> Response:
+    jpg = ctx().assistant.camera_alerts.photo(alert_id)
+    if not jpg:
+        raise HTTPException(404)
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})

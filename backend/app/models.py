@@ -134,6 +134,20 @@ class CamerasSettings(BaseModel):
     # IP cameras (Admin > Cameras): name, room, protocol and stream addresses without credentials.
     # Each camera's user and password are stored encrypted (secret "camera:<id>").
     items: list[dict[str, Any]] = []
+    # Object detection: how sure it must be, and alerts (per camera: "alerts" on/off and "alert_labels").
+    min_score: float = Field(default=0.55, ge=0.3, le=0.95)
+    alert_cooldown_s: int = Field(default=120, ge=10, le=3600)  # one alert per camera this often at most
+    alerts_muted_until: float = 0  # epoch seconds: alerts paused until then (Telegram "silenciar 1 h")
+
+
+class TelegramSettings(BaseModel):
+    # A Telegram bot (its token is stored encrypted): camera alerts with a photo, and control of
+    # the house (lights, music, cameras, anything said to Nova) from the linked chats only.
+    enabled: bool = False
+    chats: list[dict[str, Any]] = []  # {"id": chat id, "name": who}
+    device_id: str = ""  # the display the bot acts on (empty: the first one)
+    alerts: bool = True
+    language: Literal["es", "en"] = "es"
 
 
 class Settings(BaseModel):
@@ -144,6 +158,7 @@ class Settings(BaseModel):
     media: MediaSettings = MediaSettings()
     lights: LightsSettings = LightsSettings()
     cameras: CamerasSettings = CamerasSettings()
+    telegram: TelegramSettings = TelegramSettings()
 
 
 SETTINGS_SECTIONS = tuple(Settings.model_fields.keys())
