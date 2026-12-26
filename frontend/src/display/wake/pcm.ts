@@ -69,6 +69,16 @@ export function noiseFloor(levels: readonly number[]): number {
   return sorted[Math.floor(sorted.length * 0.2)];
 }
 
+/**
+ * The music's loud moments: a high percentile of recent frame levels. A voice that should lower the
+ * music must rise over these (the music's own chorus or drum hits reach them, but not past them).
+ */
+export function musicPeak(levels: readonly number[]): number {
+  if (!levels.length) return 1;
+  const sorted = [...levels].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.8))];
+}
+
 export interface EndpointOptions {
   /**
    * Silence after speech that ends the command. Pauses inside a sentence are 0.3–0.6 s, but

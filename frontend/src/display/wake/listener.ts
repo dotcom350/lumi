@@ -7,7 +7,7 @@
  * getUserMedia silences the first).
  */
 import { supportedWakeWords, type WakeWordId } from "./detector";
-import { Endpointer, encodeWav, level, noiseFloor, type EndpointOptions } from "./pcm";
+import { Endpointer, encodeWav, level, musicPeak, noiseFloor, type EndpointOptions } from "./pcm";
 import type { WorkerIn, WorkerOut } from "./wake.worker";
 import workletUrl from "./capture.worklet.ts?worker&url";
 
@@ -26,7 +26,8 @@ export interface Recording {
 
 const FRAME_MS = 80;
 const RECENT_FRAMES = 60; // ~4.8 s kept for pre-roll (a request said with the name, confirming a wake word)
-const LOUD_OVER_MUSIC = 0.15; // ~9 dB over the music's quieter moments
+const LOUD_OVER_MUSIC = 0.1; // ~6 dB over the music's loud moments
+const LOUD_MS = 480; // a voice holds; the music's peaks (a beat, a hit) are shorter
 const FLOOR_FRAMES = 38; // ~3 s of levels for the background noise estimate
 const GESTURES = ["pointerdown", "touchend", "keydown"] as const;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -490,12 +491,13 @@ export class VoiceListener {
     }
   }
 
-  /** A voice well over the music for a quarter second (a beat or a hit is shorter). */
+  /** A voice well over the music for about half a second (a beat or a hit is shorter). */
   private spotLoud(lvl: number): void {
-    const floor = this.levels.length > 5 ? noiseFloor(this.levels) : 1;
-    this.loudMs = lvl > floor + LOUD_OVER_MUSIC ? this.loudMs + FRAME_MS : 0;
+    // Against the music's loud moments, not its quiet ones: a song's own chorus must not lower it.
+    const peak = this.levels.length > 10 ? musicPeak(this.levels) : 1;
+    this.loudMs = lvl > peak + LOUD_OVER_MUSIC ? this.loudMs + FRAME_MS : 0;
     const now = performance.now();
-    if (this.loudMs >= 240 && now - this.lastLoud > 5000) {
+    if (this.loudMs >= LOUD_MS && now - this.lastLoud > 5000) {
       this.lastLoud = now;
       this.loudMs = 0;
       this.onLoud?.();

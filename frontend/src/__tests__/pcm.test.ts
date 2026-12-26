@@ -119,3 +119,16 @@ describe("levels and WAV", () => {
     expect([v.getInt16(44, true), v.getInt16(46, true), v.getInt16(48, true), v.getInt16(50, true)]).toEqual([1, -1, 2, 3]);
   });
 });
+
+describe("musicPeak", () => {
+  it("is the music's loud level, so its own chorus does not count as a voice over it", async () => {
+    const { musicPeak } = await import("@/display/wake/pcm");
+    // A song: quiet gaps (0.3) and loud beats (0.55) over 3 s.
+    const song = Array.from({ length: 38 }, (_, i) => (i % 3 === 0 ? 0.55 : 0.3));
+    const peak = musicPeak(song);
+    expect(peak).toBeCloseTo(0.55);
+    expect(0.6 > peak + 0.1).toBe(false); // a louder beat: not a voice
+    expect(0.7 > peak + 0.1).toBe(true); // a voice next to the display: yes
+    expect(musicPeak([])).toBe(1);
+  });
+});
