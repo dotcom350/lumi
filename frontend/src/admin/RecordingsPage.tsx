@@ -59,22 +59,25 @@ function tone(labels: string[]) {
 }
 
 const size = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`);
-const hm = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const hms = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const dayKey = (ts: number) => {
-  const d = new Date(ts * 1000);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+/** Times are the house's (Admin > General > Time zone), not those of the computer the page is opened on. */
+const clock: { tz?: string; h12?: boolean } = {};
+const hm = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone: clock.tz, hour12: clock.h12 });
+const hms = (ts: number) =>
+  new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: clock.tz, hour12: clock.h12 });
+const dayKey = (ts: number) => new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: clock.tz }).format(new Date(ts * 1000));
 const dayLabel = (key: string) => {
   const today = dayKey(Date.now() / 1000);
   const yesterday = dayKey(Date.now() / 1000 - 86400);
   if (key === today) return "Today";
   if (key === yesterday) return "Yesterday";
-  return new Date(`${key}T12:00:00`).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  return new Date(`${key}T12:00:00Z`).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 };
 const what = (r: Recording) => (r.labels.length ? r.labels.map((l) => NAMES[l] ?? l).join(", ") : "minutes around an event");
 
 export function RecordingsPage() {
+  const { settings } = useSettings();
+  clock.tz = settings?.general.timezone || undefined;
+  clock.h12 = settings?.general.clock_format ? settings.general.clock_format === "12h" : undefined;
   const [items, setItems] = useState<Recording[]>([]);
   const [status, setStatus] = useState<RecStatus | null>(null);
   const [loading, setLoading] = useState(true);

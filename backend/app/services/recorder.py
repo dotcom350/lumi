@@ -316,7 +316,7 @@ class Recorder:
 
     async def _keep(self, camera_id: str, src: Path, start: float, end: float, events: list[dict[str, Any]], context: bool) -> str | None:
         settings = await self.a.store.get()
-        tz = localtime.cached_zone(settings)
+        tz = await localtime.zone(settings, getattr(self.a, "weather", None))
         local = dt.datetime.fromtimestamp(start, tz) if tz else dt.datetime.fromtimestamp(start).astimezone()
         day_dir = self.root / camera_id / local.strftime("%Y-%m-%d")
         day_dir.mkdir(parents=True, exist_ok=True)
