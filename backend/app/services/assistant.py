@@ -588,7 +588,8 @@ class Assistant:
         return await self.handle_text(device_id, text, language=language, speak=True, follow_up=follow_up)
 
     async def handle_text(self, device_id: str, text: str, language: str | None = None, speak: bool = True,
-                          follow_up: bool = False) -> dict[str, Any]:
+                          follow_up: bool = False, prefer: str | None = None) -> dict[str, Any]:
+        """`prefer`: a brain to try first (Telegram uses GPT when ChatGPT is linked), then the usual ones."""
         settings = await self.store.get()
         language = language or _guess_language(text, settings.general.language)
         last = next((m["content"] for m in reversed(self._history.get(device_id, [])) if m["role"] == "assistant"), "")
@@ -596,6 +597,10 @@ class Assistant:
         await self.hub.set_assistant_state(device_id, "processing", transcript=text)
         actions: list[dict[str, Any]] = []
         brains = await self.brains(settings)
+        if prefer and prefer != brains[0].provider:
+            first = await self._cloud_brain(prefer, settings.voice)
+            if first:
+                brains = [first, *(b for b in brains if b.provider != first.provider)]
         for i, brain in enumerate(brains):
             try:
                 reply = await self._converse(device_id, text, language, actions, brain, follow_up)

@@ -167,8 +167,8 @@ def test_the_bot_links_a_chat_with_a_code_and_answers_only_linked_chats(client, 
     assert "caducó" in messages[-1]["text"]
 
     # Anything else from a linked chat goes to Nova
-    async def handle_text(device_id, text, language=None, speak=True, follow_up=False):
-        assert speak is False and text == "enciende las luces"
+    async def handle_text(device_id, text, language=None, speak=True, follow_up=False, prefer=None):
+        assert speak is False and text == "enciende las luces" and prefer == "chatgpt"
         return {"reply": "Listo, luces encendidas.", "actions": []}
 
     monkeypatch.setattr(a, "handle_text", handle_text)
@@ -200,3 +200,87 @@ def test_bot_buttons_mute_alerts_and_toggle_a_camera(client, admin, monkeypatch)
     press("a:cam:cam1")
     assert client.portal.call(a.store.get).cameras.items[0]["alerts"] is False
     assert "Entrada: alertas desactivadas" in json.dumps(edits[-1]["reply_markup"], ensure_ascii=False)
+
+
+def test_the_detection_history_keeps_what_appeared(client, admin, monkeypatch):
+    a, cam = setup_camera(client, monkeypatch)
+    al = a.camera_alerts
+    client.portal.call(al.note, "cam1", jpeg(), PERSON[:1])
+    client.portal.call(al.note, "cam1", jpeg(), PERSON[:1])  # still there: no new event
+    client.portal.call(al.note, "cam1", jpeg(), PERSON)  # the dog arrives
+    events = client.get("/api/cameras/cam1/events", headers=admin).json()
+    assert [e["labels"] for e in events] == [["dog"], ["person"]] and events[0]["labels_es"] == ["perro"]
+    photo = client.get(f"/api/cameras/cam1/events/{events[0]['id']}.jpg", headers=admin)
+    assert photo.status_code == 200 and photo.content[:2] == b"\xff\xd8"
+    al.events.clear()
+    al._present.clear()
+
+
+@respx.mock
+def test_bot_timers_skills_and_prompts(client, admin, device, monkeypatch):
+    from app.context import ctx
+
+    a = ctx().assistant
+    link_telegram(client, a)
+    client.portal.call(a.store.update, {"telegram": {"device_id": device["id"]}})
+    messages, edits = [], []
+    respx.post(f"{TG}/sendMessage").mock(side_effect=lambda r: (messages.append(json.loads(r.content)), httpx.Response(200, json={"ok": True, "result": {"message_id": 9}}))[1])
+    respx.post(f"{TG}/editMessageText").mock(side_effect=lambda r: (edits.append(json.loads(r.content)), httpx.Response(200, json={"ok": True, "result": {}}))[1])
+    respx.post(f"{TG}/answerCallbackQuery").mock(return_value=httpx.Response(200, json={"ok": True, "result": True}))
+    respx.post(f"{TG}/sendChatAction").mock(return_value=httpx.Response(200, json={"ok": True, "result": True}))
+
+    def press(data):
+        client.portal.call(a.telegram._handle, {"callback_query": {"id": "q", "data": data, "message": {"chat": {"id": 42}, "message_id": 5}}})
+
+    # A 10 minute timer from a button, listed, then canceled
+    press("ts:600")
+    assert "Temporizador" in edits[-1]["text"] and "quedan" in edits[-1]["text"]
+    cancel = next(b["callback_data"] for row in edits[-1]["reply_markup"]["inline_keyboard"] for b in row if b["callback_data"].startswith("tc:"))
+    press(cancel)
+    assert "No hay alarmas" in edits[-1]["text"] and "Cancelado" in edits[-1]["text"]
+
+    # «New alarm»: the next message is said to Nova as a full sentence, with GPT preferred
+    said = []
+
+    async def handle_text(device_id, text, language=None, speak=True, follow_up=False, prefer=None):
+        said.append((text, prefer, speak))
+        return {"reply": "Alarma puesta para las 7:30.", "actions": []}
+
+    monkeypatch.setattr(a, "handle_text", handle_text)
+    press("ask:alarm")
+    assert "¿A qué hora" in messages[-1]["text"]
+    client.portal.call(a.telegram._handle, {"message": {"chat": {"id": 42}, "from": {}, "text": "mañana a las 7:30"}})
+    assert said[-1] == ("Pon una alarma mañana a las 7:30", "chatgpt", False)
+    assert any(m["text"] == "Alarma puesta para las 7:30." for m in messages)
+
+    # The AI choice: Nova's own model
+    client.portal.call(a.store.update, {"telegram": {"ai": "nova"}})
+    client.portal.call(a.telegram._handle, {"message": {"chat": {"id": 42}, "from": {}, "text": "hola"}})
+    assert said[-1] == ("hola", None, False)
+
+    # The menu has everything
+    press("menu")
+    buttons = [b["callback_data"] for row in edits[-1]["reply_markup"]["inline_keyboard"] for b in row]
+    assert {"cams", "lights", "music", "timers", "skills", "weather", "alerts", "night"} <= set(buttons)
+    press("skills")
+    assert "skills" in edits[-1]["text"].lower()
+
+
+def test_a_preferred_brain_goes_first(client, device, monkeypatch):
+    from app.context import ctx
+    from app.services.assistant import Brain
+
+    a = ctx().assistant
+    tried = []
+
+    async def cloud(name, v):
+        return Brain("chatgpt", "gpt-x", key="k") if name == "chatgpt" else None
+
+    async def converse(device_id, text, language, actions, brain, follow_up):
+        tried.append(brain.provider)
+        return "ok"
+
+    monkeypatch.setattr(a, "_cloud_brain", cloud)
+    monkeypatch.setattr(a, "_converse", converse)
+    out = client.portal.call(lambda: a.handle_text(device["id"], "hola", language="es", speak=False, prefer="chatgpt"))
+    assert tried[0] == "chatgpt" and out["reply"] == "ok"

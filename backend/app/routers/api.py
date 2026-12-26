@@ -1028,3 +1028,17 @@ async def camera_alert_photo(alert_id: str, _: Principal = Depends(require_devic
     if not jpg:
         raise HTTPException(404)
     return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/cameras/{camera_id}/events")
+async def camera_events(camera_id: str, _: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    """What appeared on the camera lately (each with a small photo), newest first."""
+    return ctx().assistant.camera_alerts.history(camera_id)
+
+
+@router.get("/cameras/{camera_id}/events/{event_id}.jpg")
+async def camera_event_photo(camera_id: str, event_id: str, _: Principal = Depends(require_device_or_admin)) -> Response:
+    jpg = ctx().assistant.camera_alerts.event_photo(camera_id, event_id)
+    if not jpg:
+        raise HTTPException(404)
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})

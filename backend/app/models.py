@@ -148,6 +148,8 @@ class TelegramSettings(BaseModel):
     device_id: str = ""  # the display the bot acts on (empty: the first one)
     alerts: bool = True
     language: Literal["es", "en"] = "es"
+    # Who answers what is written to the bot: GPT (the linked ChatGPT account) when it can, or Nova's usual brain.
+    ai: Literal["gpt", "nova"] = "gpt"
 
 
 class Settings(BaseModel):

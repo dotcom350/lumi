@@ -31,6 +31,8 @@ log = logging.getLogger("lumi.alerts")
 CHECK_EVERY_S = 0.9
 CONFIRM_FRAMES = 2
 KEEP_ALERTS = 40
+KEEP_EVENTS = 40  # per camera: what appeared, for the detection view
+GONE_AFTER_S = 20  # a thing unseen this long and seen again is a new event
 
 
 class CameraAlerts:
@@ -41,6 +43,8 @@ class CameraAlerts:
         self._tasks: dict[str, asyncio.Task] = {}
         self._last_alert: dict[str, float] = {}
         self._supervisor: asyncio.Task | None = None
+        self.events: dict[str, deque[dict[str, Any]]] = {}
+        self._present: dict[str, dict[str, float]] = {}
 
     # ---------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -102,6 +106,7 @@ class CameraAlerts:
                     await asyncio.sleep(10)
                     continue
                 self.latest[camera_id] = (last_frame, time.monotonic(), found)
+                await self.note(camera_id, jpg, found)
                 wanted = set(cam.get("alert_labels") or ["person"])
                 hits = [f for f in found if f["label"] in wanted]
                 streak = streak + 1 if hits else 0
@@ -136,7 +141,34 @@ class CameraAlerts:
         settings = await self.a.store.get()
         found = await self.a.detector.detect(f.frame, settings.cameras.min_score)
         self.latest[camera_id] = (f.frame_at, time.monotonic(), found)
+        await self.note(camera_id, f.frame, found)
         return found
+
+    async def note(self, camera_id: str, jpg: bytes, found: list[dict[str, Any]]) -> None:
+        """Remember when something appears (not every picture it stays in): the detection history."""
+        now = time.time()
+        present = self._present.setdefault(camera_id, {})
+        new = sorted({f["label"] for f in found if now - present.get(f["label"], 0) > GONE_AFTER_S})
+        for f in found:
+            present[f["label"]] = now
+        if not new:
+            return
+        shown = [f for f in found if f["label"] in new]
+        try:
+            thumb = await asyncio.to_thread(_thumb, jpg, shown)
+        except Exception:  # noqa: BLE001
+            thumb = b""
+        self.events.setdefault(camera_id, deque(maxlen=KEEP_EVENTS)).appendleft({
+            "id": uuid.uuid4().hex[:12], "camera_id": camera_id, "labels": new,
+            "labels_es": [label_es(x) for x in new], "count": len(shown),
+            "score": max(f["score"] for f in shown), "at": now, "jpg": thumb,
+        })
+
+    def history(self, camera_id: str) -> list[dict[str, Any]]:
+        return [{k: v for k, v in e.items() if k != "jpg"} for e in self.events.get(camera_id, [])]
+
+    def event_photo(self, camera_id: str, event_id: str) -> bytes | None:
+        return next((e["jpg"] for e in self.events.get(camera_id, []) if e["id"] == event_id and e["jpg"]), None)
 
     # ---------------------------------------------------------------- alerting
     async def alert(self, cam: dict[str, Any], jpg: bytes, hits: list[dict[str, Any]]) -> dict[str, Any]:
@@ -166,3 +198,16 @@ class CameraAlerts:
 
     def list(self) -> list[dict[str, Any]]:
         return [{k: v for k, v in x.items() if k != "jpg"} for x in self.recent]
+
+
+def _thumb(jpg: bytes, found: list[dict[str, Any]]) -> bytes:
+    """A small picture with boxes, for the history."""
+    import io
+
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(draw(jpg, found)))
+    img.thumbnail((480, 480))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=78)
+    return out.getvalue()

@@ -105,6 +105,7 @@ export interface Settings {
     device_id: string;
     alerts: boolean;
     language: "es" | "en";
+    ai?: "gpt" | "nova";
   };
 }
 

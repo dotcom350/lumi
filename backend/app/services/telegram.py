@@ -65,13 +65,25 @@ TEXT = {
         "alert": "Alerta · {camera}", "seen": "Detectado: {what}", "at": "Hora: {t}",
         "seen_now": "Ahora se ve: {what}", "seen_none": "No se detecta nada en particular",
         "thinking": "Pensando…", "error": "No pude hacerlo: {e}", "test": "Mensaje de prueba de Lumi. Las alertas llegarán a este chat.",
+        "timers": "Alarmas", "skills": "Skills", "weather": "Clima", "night": "Modo noche", "night_on": "Activar", "night_off": "Desactivar",
+        "search_music": "Buscar y reproducir", "favorites": "Favoritos", "no_favorites": "Aún no hay favoritos.",
+        "ask_music": "¿Qué quieres escuchar? Escribe una canción, un artista, una emisora o un estilo («salsa», «Bad Bunny», «música para estudiar»).",
+        "ask_alarm": "¿A qué hora pongo la alarma? Por ejemplo «7:30», «mañana a las 6» o «el sábado a las 9 para el gimnasio».",
+        "ask_timer": "¿De cuánto es el temporizador? Por ejemplo «20 minutos» o «1 hora para el horno».",
+        "ask_skill": "Escribe lo que quieres preguntarle a «{name}», o pulsa Ejecutar.",
+        "new_alarm": "Nueva alarma", "other_timer": "Otro tiempo", "cancel": "Cancelar", "run": "Ejecutar",
+        "no_timers": "No hay alarmas ni temporizadores.", "alarm_at": "Alarma {label}· {t}", "timer_left": "Temporizador {label}· quedan {m}",
+        "no_skills": "No hay skills activas. Agrégalas en Lumi Admin > Skills.", "skills_title": "Skills · elige una",
+        "canceled": "Cancelado.", "night_title": "Modo noche: la pantalla se oscurece y el micrófono descansa.",
         "help": ("Esto es lo que puedo hacer:\n\n"
                  "/menu · el panel de control\n/camaras · fotos de las cámaras\n/luces · encender, apagar, colores y escenas\n"
-                 "/musica · reproducir, pausar, volumen\n/alertas · alertas de las cámaras\n/estado · cómo está la casa\n\n"
+                 "/musica · buscar, reproducir, pausar, volumen\n/alarmas · alarmas y temporizadores\n/skills · tus skills\n"
+                 "/clima · el tiempo\n/alertas · alertas de las cámaras\n/estado · cómo está la casa\n\n"
                  "También puedes escribirme como le hablas a Nova: «enciende las luces en azul», «pon música relajante», "
                  "«¿qué ves en la cámara de la sala?»."),
         "commands": [("menu", "Panel de control"), ("camaras", "Fotos de las cámaras"), ("luces", "Controlar las luces"),
-                     ("musica", "Controlar la música"), ("alertas", "Alertas de las cámaras"), ("estado", "Cómo está la casa"),
+                     ("musica", "Controlar la música"), ("alarmas", "Alarmas y temporizadores"), ("skills", "Tus skills"),
+                     ("clima", "El tiempo"), ("alertas", "Alertas de las cámaras"), ("estado", "Cómo está la casa"),
                      ("ayuda", "Qué puedo hacer")],
     },
     "en": {
@@ -93,13 +105,25 @@ TEXT = {
         "alert": "Alert · {camera}", "seen": "Seen: {what}", "at": "Time: {t}",
         "seen_now": "In view now: {what}", "seen_none": "Nothing in particular in view",
         "thinking": "Thinking…", "error": "I couldn't do it: {e}", "test": "Test message from Lumi. Alerts will arrive in this chat.",
+        "timers": "Alarms", "skills": "Skills", "weather": "Weather", "night": "Night mode", "night_on": "Turn on", "night_off": "Turn off",
+        "search_music": "Search and play", "favorites": "Favorites", "no_favorites": "No favorites yet.",
+        "ask_music": "What do you want to hear? Write a song, an artist, a station or a style («jazz», «Coldplay», «music to study»).",
+        "ask_alarm": "What time for the alarm? For example «7:30», «tomorrow at 6» or «Saturday at 9 for the gym».",
+        "ask_timer": "How long is the timer? For example «20 minutes» or «1 hour for the oven».",
+        "ask_skill": "Write what you want to ask «{name}», or press Run.",
+        "new_alarm": "New alarm", "other_timer": "Other time", "cancel": "Cancel", "run": "Run",
+        "no_timers": "No alarms or timers.", "alarm_at": "Alarm {label}· {t}", "timer_left": "Timer {label}· {m} left",
+        "no_skills": "No skills are on. Add them in Lumi Admin > Skills.", "skills_title": "Skills · pick one",
+        "canceled": "Canceled.", "night_title": "Night mode: the screen goes dark and the microphone rests.",
         "help": ("Here is what I can do:\n\n"
                  "/menu · the control panel\n/camaras · camera photos\n/luces · lights on, off, colors and scenes\n"
-                 "/musica · play, pause, volume\n/alertas · camera alerts\n/estado · how the house is\n\n"
+                 "/musica · search, play, pause, volume\n/alarmas · alarms and timers\n/skills · your skills\n"
+                 "/clima · the weather\n/alertas · camera alerts\n/estado · how the house is\n\n"
                  "You can also write to me as you talk to Nova: «turn the lights blue», «play relaxing music», "
                  "«what do you see on the living room camera?»."),
         "commands": [("menu", "Control panel"), ("camaras", "Camera photos"), ("luces", "Control the lights"),
-                     ("musica", "Control the music"), ("alertas", "Camera alerts"), ("estado", "How the house is"),
+                     ("musica", "Control the music"), ("alarmas", "Alarms and timers"), ("skills", "Your skills"),
+                     ("clima", "The weather"), ("alertas", "Camera alerts"), ("estado", "How the house is"),
                      ("ayuda", "What I can do")],
     },
 }
@@ -122,6 +146,7 @@ class TelegramBot:
         self.me: dict[str, Any] | None = None
         self.error = ""
         self._commands_for: str = ""
+        self._waiting: dict[int, tuple[str, float]] = {}  # chat -> (what the next message answers, until)
 
     # ---------------------------------------------------------------- setup
     async def token(self) -> str:
@@ -339,6 +364,10 @@ class TelegramBot:
         if not text:
             return
         cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        waiting = self._waiting.pop(chat_id, None)
+        if waiting and not cmd and waiting[1] > time.time():
+            await self._answer_prompt(chat_id, waiting[0], text)
+            return
         if cmd in ("/start", "/menu"):
             await self.menu(chat_id)
         elif cmd in ("/camaras", "/cameras", "/foto", "/photo"):
@@ -349,6 +378,12 @@ class TelegramBot:
             await self.music_menu(chat_id)
         elif cmd in ("/alertas", "/alerts"):
             await self.alerts_menu(chat_id)
+        elif cmd in ("/alarmas", "/alarms", "/timers"):
+            await self.timers_menu(chat_id)
+        elif cmd in ("/skills",):
+            await self.skills_menu(chat_id)
+        elif cmd in ("/clima", "/weather"):
+            await self.ask_nova(chat_id, "¿Cómo está el clima hoy y cómo estará mañana?" if await self._lang() == "es" else "What's the weather today and tomorrow?")
         elif cmd in ("/estado", "/status"):
             await self.send(chat_id, await self.status_text(), kb([[(T["menu"], "menu")]]))
         elif cmd in ("/ayuda", "/help"):
@@ -363,7 +398,9 @@ class TelegramBot:
             await self.call("sendChatAction", {"chat_id": chat_id, "action": "typing"})
         out: dict[str, Any] = {}
         try:
-            out = await self.a.handle_text(device, text, language=await self._lang(), speak=False)
+            s = (await self.a.store.get()).telegram
+            out = await self.a.handle_text(device, text, language=await self._lang(), speak=False,
+                                           prefer="chatgpt" if s.ai == "gpt" else None)
             reply = (out.get("reply") or "").strip() or "OK"
         except Exception as e:  # noqa: BLE001
             reply = T["error"].format(e=e)
@@ -419,7 +456,9 @@ class TelegramBot:
 
     def _menu_kb(self, T: dict[str, Any]) -> dict[str, Any]:
         return kb([[(T["cameras"], "cams"), (T["lights"], "lights")],
-                   [(T["music"], "music"), (T["alerts"], "alerts")],
+                   [(T["music"], "music"), (T["timers"], "timers")],
+                   [(T["skills"], "skills"), (T["weather"], "weather")],
+                   [(T["alerts"], "alerts"), (T["night"], "night")],
                    [(T["refresh"], "menu")]])
 
     async def menu(self, chat_id: int, message_id: int | None = None) -> None:
@@ -527,6 +566,7 @@ class TelegramBot:
             text += f"\n\n{note}"
         rows = [[(T["prev"], "m:previous"), (T["pause"] if playing else T["play"], "m:pause" if playing else "m:play"), (T["next"], "m:next")],
                 [(T["vol_down"], "m:vol:-10"), (T["vol_up"], "m:vol:10")],
+                [(T["search_music"], "ask:music"), (T["favorites"], "favs")],
                 [(T["refresh"], "music"), (T["menu"], "menu")]]
         if message_id:
             await self.edit(chat_id, message_id, text, kb(rows))
@@ -545,6 +585,77 @@ class TelegramBot:
             await self.edit(chat_id, message_id, text, kb(rows))
         else:
             await self.send(chat_id, text, kb(rows))
+
+    async def favorites_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        T = await self._t()
+        favs = await self.a.favorites.list(12) if self.a.favorites else []
+        if not favs:
+            text, rows = T["no_favorites"], []
+        else:
+            text = T["favorites"]
+            rows = [[((f["title"] + (f" · {f['subtitle']}" if f.get("subtitle") else ""))[:60], f"fav:{f['id']}")] for f in favs]
+        rows.append([(T["back"], "music"), (T["menu"], "menu")])
+        await (self.edit(chat_id, message_id, text, kb(rows)) if message_id else self.send(chat_id, text, kb(rows)))
+
+    async def timers_menu(self, chat_id: int, message_id: int | None = None, note: str = "") -> None:
+        T = await self._t()
+        device = await self._device()
+        items = await self.a.timers.list(device) if device else []
+        lines = [T["timers"]]
+        rows: list[list[tuple[str, str]]] = []
+        now = time.time()
+        for t in items:
+            label = f"«{t['label']}» " if t.get("label") else ""
+            if t.get("kind") == "alarm":
+                line = T["alarm_at"].format(label=label, t=await self._now_text(float(t["ends_at"])))
+            else:
+                left = max(0, int(float(t["ends_at"]) - now))
+                m = f"{left // 3600} h {left % 3600 // 60} min" if left >= 3600 else f"{left // 60} min {left % 60} s"
+                line = T["timer_left"].format(label=label, m=m)
+            lines.append(f"· {line}")
+            rows.append([(f"{T['cancel']}: {line}"[:60], f"tc:{t['id']}")])
+        if not items:
+            lines.append(T["no_timers"])
+        if note:
+            lines += ["", note]
+        rows.append([("5 min", "ts:300"), ("10 min", "ts:600"), ("15 min", "ts:900"), ("30 min", "ts:1800")])
+        rows.append([(T["new_alarm"], "ask:alarm"), (T["other_timer"], "ask:timer")])
+        rows.append([(T["refresh"], "timers"), (T["menu"], "menu")])
+        text = "\n".join(lines)
+        await (self.edit(chat_id, message_id, text, kb(rows)) if message_id else self.send(chat_id, text, kb(rows)))
+
+    async def skills_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        T = await self._t()
+        skills = [x for x in (await self.a.skills.list() if self.a.skills else []) if x.get("enabled", True)]
+        if not skills:
+            text, rows = T["no_skills"], []
+        else:
+            text = T["skills_title"]
+            rows = [[(x["name"][:60], f"sk:{x['id']}")] for x in skills[:20]]
+        rows.append([(T["menu"], "menu")])
+        await (self.edit(chat_id, message_id, text, kb(rows)) if message_id else self.send(chat_id, text, kb(rows)))
+
+    async def night_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        T = await self._t()
+        rows = [[(T["night_on"], "n:1"), (T["night_off"], "n:0")], [(T["menu"], "menu")]]
+        await (self.edit(chat_id, message_id, T["night_title"], kb(rows)) if message_id else self.send(chat_id, T["night_title"], kb(rows)))
+
+    async def _answer_prompt(self, chat_id: int, what: str, text: str) -> None:
+        """The message after «Search and play», «New alarm»…: said to Nova in full words."""
+        es = await self._lang() == "es"
+        if what == "music":
+            await self.ask_nova(chat_id, f"Pon {text}" if es else f"Play {text}")
+        elif what == "alarm":
+            await self.ask_nova(chat_id, f"Pon una alarma {text}" if es else f"Set an alarm {text}")
+            await self.timers_menu(chat_id)
+        elif what == "timer":
+            await self.ask_nova(chat_id, f"Pon un temporizador de {text}" if es else f"Set a timer for {text}")
+            await self.timers_menu(chat_id)
+        elif what.startswith("skill:"):
+            name = what[6:]
+            await self.ask_nova(chat_id, f"Usa la skill «{name}»: {text}" if es else f"Use the skill «{name}»: {text}")
+        else:
+            await self.ask_nova(chat_id, text)
 
     # ---------------------------------------------------------------- buttons
     async def _on_button(self, q: dict[str, Any]) -> None:
@@ -600,6 +711,61 @@ class TelegramBot:
                 await self.music_menu(chat_id, target)
             elif head == "alerts":
                 await self.alerts_menu(chat_id, target)
+            elif head == "favs":
+                await self.favorites_menu(chat_id, target)
+            elif head == "fav":
+                fav = next((f for f in (await self.a.favorites.list(200)) if str(f["id"]) == rest), None)
+                if fav:
+                    meta = {k: fav[k] for k in ("title", "subtitle", "artwork") if fav.get(k)}
+                    meta["id"] = fav["uri"]
+                    await self.a.media.play(await self._device(), fav["provider"], uri=fav["uri"], meta=meta)
+                    await asyncio.sleep(1.0)
+                await self.music_menu(chat_id, target)
+            elif head == "ask":
+                self._waiting[chat_id] = (rest, time.time() + 300)
+                await self.call("answerCallbackQuery", {"callback_query_id": q["id"]})
+                await self.send(chat_id, T[f"ask_{rest}"])
+                return
+            elif head == "timers":
+                await self.timers_menu(chat_id, target)
+            elif head == "ts":
+                out = await self.a.run_tool(await self._device(), "set_timer", {"seconds": int(rest)}, lang)
+                if not out.get("ok", True):
+                    toast = str(out.get("error", ""))[:190]
+                await self.timers_menu(chat_id, target)
+            elif head == "tc":
+                device = await self._device()
+                await self.a.timers.cancel(rest)
+                with contextlib.suppress(Exception):
+                    await self.a.hub.to_displays(device, {"type": "timers", "timers": await self.a.timers.list(device)})
+                await self.timers_menu(chat_id, target, T["canceled"])
+            elif head == "skills":
+                await self.skills_menu(chat_id, target)
+            elif head == "sk":
+                skill = await self.a.skills.get(rest) if self.a.skills else None
+                if skill:
+                    self._waiting[chat_id] = (f"skill:{skill['name']}", time.time() + 300)
+                    await self.call("answerCallbackQuery", {"callback_query_id": q["id"]})
+                    await self.send(chat_id, T["ask_skill"].format(name=skill["name"]), kb([[(T["run"], f"skr:{rest}")]]))
+                    return
+            elif head == "skr":
+                skill = await self.a.skills.get(rest) if self.a.skills else None
+                self._waiting.pop(chat_id, None)
+                await self.call("answerCallbackQuery", {"callback_query_id": q["id"], "text": T["thinking"]})
+                if skill:
+                    await self.ask_nova(chat_id, f"Usa la skill «{skill['name']}»" if lang == "es" else f"Use the skill «{skill['name']}»")
+                return
+            elif head == "weather":
+                await self.call("answerCallbackQuery", {"callback_query_id": q["id"], "text": T["thinking"]})
+                await self.ask_nova(chat_id, "¿Cómo está el clima hoy y cómo estará mañana?" if lang == "es" else "What's the weather today and tomorrow?")
+                return
+            elif head == "night":
+                await self.night_menu(chat_id, target)
+            elif head == "n":
+                out = await self.a.run_tool(await self._device(), "night_mode", {"on": rest == "1"}, lang)
+                if not out.get("ok", True):
+                    toast = str(out.get("error", ""))[:190]
+                await self.menu(chat_id, target)
             elif head == "a":
                 cid = rest.partition(":")[2]
                 items = await self.a.cameras.items()

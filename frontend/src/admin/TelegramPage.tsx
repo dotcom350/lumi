@@ -245,6 +245,16 @@ export function TelegramPage() {
               <ToggleRow label="Bot on" hint="Off: the bot neither answers nor sends alerts." checked={tg.enabled} onChange={(v) => update("telegram", { enabled: v })} />
               <ToggleRow label="Camera alerts" hint="Photo alerts from the cameras with alerts on (Admin > Cameras)." checked={tg.alerts} onChange={(v) => update("telegram", { alerts: v })} />
               <SelectRow
+                label="Who answers"
+                hint="What you write to the bot (anything that is not a button) goes to this AI, with all of Nova's abilities."
+                value={tg.ai ?? "gpt"}
+                options={[
+                  { value: "gpt", label: "GPT (your ChatGPT account), else Nova's model" },
+                  { value: "nova", label: "Nova's usual model" },
+                ]}
+                onChange={(v) => update("telegram", { ai: v })}
+              />
+              <SelectRow
                 label="Language"
                 value={tg.language}
                 options={[

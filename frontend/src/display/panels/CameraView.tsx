@@ -54,7 +54,7 @@ function useDetections(cameraId: string, on: boolean): Detected[] {
 }
 
 /** Live video from the server (the camera's stream turned into pictures). Reconnects when it drops. */
-function LiveImage({ camera, quality, className, es, detect = false }: { camera: CameraItem; quality: "low" | "high"; className?: string; es: boolean; detect?: boolean }) {
+function LiveImage({ camera, quality, className, es, detect = false, onFound }: { camera: CameraItem; quality: "low" | "high"; className?: string; es: boolean; detect?: boolean; onFound?: (found: Detected[]) => void }) {
   const [state, setState] = useState<"loading" | "live" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
   const retry = useRef<number>();
@@ -62,6 +62,7 @@ function LiveImage({ camera, quality, className, es, detect = false }: { camera:
   const box = useRef<HTMLDivElement>(null);
   const [rect, setRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const found = useDetections(camera.id, detect && state === "live");
+  useEffect(() => onFound?.(found), [found, onFound]);
 
   useEffect(() => () => clearTimeout(retry.current), []);
   useEffect(() => setState("loading"), [camera.id, quality]);
@@ -137,6 +138,102 @@ function LiveImage({ camera, quality, className, es, detect = false }: { camera:
   );
 }
 
+interface CameraEvent {
+  id: string;
+  labels: string[];
+  labels_es: string[];
+  count: number;
+  score: number;
+  at: number;
+}
+
+function ago(at: number, es: boolean): string {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - at));
+  if (s < 60) return es ? "ahora" : "now";
+  const m = Math.round(s / 60);
+  if (m < 60) return es ? `hace ${m} min` : `${m} min ago`;
+  const h = Math.round(m / 60);
+  return es ? `hace ${h} h` : `${h} h ago`;
+}
+
+/** Beside a camera: what it sees now, and what appeared before (with a small photo each). */
+function DetectionPanel({ camera, found, es }: { camera: CameraItem; found: Detected[]; es: boolean }) {
+  const [events, setEvents] = useState<CameraEvent[]>([]);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    let stop = false;
+    const load = () =>
+      api
+        .get<CameraEvent[]>(`/api/cameras/${camera.id}/events`)
+        .then((e) => !stop && setEvents(e))
+        .catch(() => undefined);
+    void load();
+    const id = window.setInterval(() => {
+      void load();
+      setTick((t) => t + 1);
+    }, 5000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+    };
+  }, [camera.id]);
+
+  const groups = new Map<string, { name: string; count: number; best: number; person: boolean }>();
+  for (const f of found) {
+    const g = groups.get(f.label) ?? { name: es ? f.label_es : f.label, count: 0, best: 0, person: f.label === "person" };
+    g.count += 1;
+    g.best = Math.max(g.best, f.score);
+    groups.set(f.label, g);
+  }
+  const now = [...groups.values()].sort((a, b) => Number(b.person) - Number(a.person) || b.count - a.count);
+
+  return (
+    <aside className="glass hidden w-[min(22rem,32vw)] shrink-0 flex-col gap-4 overflow-hidden rounded-3xl p-4 md:flex">
+      <div>
+        <p className="text-xs font-medium uppercase tracking-[0.25em] text-white/60">{es ? "Ahora ve" : "In view"}</p>
+        {now.length === 0 ? (
+          <p className="mt-2 text-sm text-white/55">{es ? "Nada en particular" : "Nothing in particular"}</p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {now.map((g) => (
+              <li key={g.name} className="space-y-1">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-lg font-semibold capitalize">
+                    {g.count > 1 ? `${g.count} ` : ""}
+                    {g.name}
+                  </span>
+                  <span className="text-xs tabular-nums text-white/60">{Math.round(g.best * 100)}%</span>
+                </div>
+                <div className="h-1 overflow-hidden rounded-full bg-white/10">
+                  <div className={cn("h-full rounded-full", g.person ? "bg-amber-300" : "bg-sky-400")} style={{ width: `${Math.round(g.best * 100)}%` }} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <p className="text-xs font-medium uppercase tracking-[0.25em] text-white/60">{es ? "Antes" : "Earlier"}</p>
+        {events.length === 0 ? (
+          <p className="mt-2 text-sm text-white/55">{es ? "Aquí aparecerá lo que vaya detectando." : "What it detects will show here."}</p>
+        ) : (
+          <ul className="mt-2 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1" data-hand-scroll>
+            {events.map((e) => (
+              <li key={e.id} className="flex items-center gap-3">
+                <img src={authedUrl(`/api/cameras/${camera.id}/events/${e.id}.jpg`)} alt="" className="h-12 w-20 shrink-0 rounded-lg object-cover" />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium capitalize">{(es ? e.labels_es : e.labels).join(", ")}</p>
+                  <p className="text-xs text-white/55">{ago(e.at, es)}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </aside>
+  );
+}
+
 /** Turn a camera that can move: a tap nudges it, holding keeps it turning. */
 function PtzPad({ camera, es }: { camera: CameraItem; es: boolean }) {
   const hold = useRef<number>();
@@ -190,6 +287,7 @@ export function CameraView({ panel, onClose, onChange }: { panel: CameraPanel; o
   const shown = panel.cameras.length ? all.filter((c) => panel.cameras.includes(c.id)) : all;
   const focus = shown.find((c) => c.id === panel.focus) ?? (shown.length === 1 ? shown[0] : null);
   const [detect, setDetect] = useState(() => localStorage.getItem("lumi.camera-detect") !== "off");
+  const [found, setFound] = useState<Detected[]>([]);
   const toggleDetect = () =>
     setDetect((d) => {
       localStorage.setItem("lumi.camera-detect", d ? "off" : "on");
@@ -262,13 +360,16 @@ export function CameraView({ panel, onClose, onChange }: { panel: CameraPanel; o
             </div>
           </div>
         ) : focus ? (
-          <div className="relative min-h-0 flex-1">
-            <LiveImage camera={focus} quality={focus.quality === "low" ? "low" : "high"} es={es} detect={detect} className="h-full w-full rounded-3xl" />
-            {focus.ptz && (
-              <div className="absolute bottom-4 right-4">
-                <PtzPad camera={focus} es={es} />
-              </div>
-            )}
+          <div className="flex min-h-0 flex-1 gap-3">
+            <div className="relative min-h-0 flex-1">
+              <LiveImage camera={focus} quality={focus.quality === "low" ? "low" : "high"} es={es} detect={detect} onFound={setFound} className="h-full w-full rounded-3xl" />
+              {focus.ptz && (
+                <div className="absolute bottom-4 right-4">
+                  <PtzPad camera={focus} es={es} />
+                </div>
+              )}
+            </div>
+            {detect && <DetectionPanel camera={focus} found={found} es={es} />}
           </div>
         ) : (
           <div className="grid min-h-0 flex-1 gap-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridAutoRows: "minmax(0, 1fr)" }}>
