@@ -1058,3 +1058,96 @@ async def telegram_test(_: str = Depends(require_admin)) -> dict[str, Any]:
     except TelegramError as e:
         raise HTTPException(400, str(e)) from e
     return {"sent": sent}
+
+
+# --------------------------------------------------------------------------- recordings
+def _ranged(path: Any, request: Request, media_type: str, download: str | None = None) -> Any:
+    """A file with Range support: the player jumps anywhere without loading it all."""
+    import re as _re
+
+    from fastapi.responses import Response, StreamingResponse
+
+    size = path.stat().st_size
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="{download}"'
+    m = _re.match(r"bytes=(\d*)-(\d*)", request.headers.get("range", ""))
+    if not m or (not m.group(1) and not m.group(2)):
+        start, end, status_code = 0, size - 1, 200
+    else:
+        if m.group(1):
+            start = int(m.group(1))
+            end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+        else:  # the last N bytes
+            start, end = max(0, size - int(m.group(2))), size - 1
+        if start >= size or start > end:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        status_code = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    headers["Content-Length"] = str(end - start + 1)
+
+    def chunks() -> Any:
+        with path.open("rb") as fh:
+            fh.seek(start)
+            left = end - start + 1
+            while left > 0:
+                data = fh.read(min(1024 * 1024, left))
+                if not data:
+                    break
+                left -= len(data)
+                yield data
+
+    return StreamingResponse(chunks(), status_code=status_code, media_type=media_type, headers=headers)
+
+
+@router.get("/recordings")
+async def recordings_list(camera: str = "", since: float = 0, until: float = 0, _: str = Depends(require_admin)) -> dict[str, Any]:
+    rec = ctx().assistant.recorder
+    return {"items": rec.list(camera or None, since, until), "status": await rec.status()}
+
+
+@router.get("/recordings/{rec_id}.mp4")
+async def recording_video(rec_id: str, request: Request, download: bool = False, _: str = Depends(require_admin)) -> Any:
+    rec = ctx().assistant.recorder
+    path = rec.video(rec_id)
+    if not path:
+        raise HTTPException(404, "That recording no longer exists")
+    name = None
+    if download:
+        m = rec.get(rec_id) or {}
+        import datetime as _dt
+
+        from ..services import localtime
+
+        tz = await localtime.zone(await ctx().store.get(), ctx().assistant.weather)
+        stamp = _dt.datetime.fromtimestamp(m.get("start", 0), tz).strftime("%Y-%m-%d_%H-%M")
+        safe = "".join(ch for ch in (m.get("camera") or "camera") if ch.isalnum() or ch in " -_").strip() or "camera"
+        name = f"{safe}_{stamp}.mp4"
+    return _ranged(path, request, "video/mp4", name)
+
+
+@router.get("/recordings/{rec_id}.jpg")
+async def recording_thumb(rec_id: str, _: str = Depends(require_admin)) -> Any:
+    from fastapi.responses import FileResponse
+
+    path = ctx().assistant.recorder.thumb(rec_id)
+    if not path:
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.delete("/recordings/{rec_id}")
+async def recording_delete(rec_id: str, _: str = Depends(require_admin)) -> dict[str, Any]:
+    if not ctx().assistant.recorder.delete(rec_id):
+        raise HTTPException(404, "That recording no longer exists")
+    return {"ok": True}
+
+
+class RecordingsDelete(BaseModel):
+    ids: list[str] = []
+
+
+@router.post("/recordings/delete")
+async def recordings_delete(body: RecordingsDelete, _: str = Depends(require_admin)) -> dict[str, Any]:
+    rec = ctx().assistant.recorder
+    return {"deleted": sum(1 for i in body.ids[:500] if rec.delete(i))}

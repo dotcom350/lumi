@@ -350,11 +350,15 @@ TOOLS: list[dict[str, Any]] = [
                            "(look: takes a photo, detects what's in it and describes it; put the question in 'question'). "
                            "'activa el modo anti intrusos' / 'vigila la casa' (guard_on: a person on any camera hears every "
                            "display tell them, in English, to leave and that the police are called), 'desactiva el modo anti "
-                           "intrusos' / 'ya llegué' (guard_off). Answer from what look returns, briefly.",
+                           "intrusos' (guard_off). 'salí de casa' / 'me voy' / 'no hay nadie en casa' (away_on: records when "
+                           "something happens), 'ya llegué' / 'estoy en casa' (away_off; also turns anti-intruder mode off), 'graba "
+                           "las cámaras' / 'activa la grabación' (record_on), 'deja de grabar' (record_off), 'qué grabaciones hay' / "
+                           "'pasó algo hoy?' (recordings: what was recorded lately). Answer from what look returns, briefly.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["show", "close", "move", "list", "look", "guard_on", "guard_off"]},
+                    "action": {"type": "string", "enum": ["show", "close", "move", "list", "look", "guard_on", "guard_off", "away_on", "away_off",
+                                                          "record_on", "record_off", "recordings"]},
                     "question": {"type": "string", "description": "for look: what was asked about the picture"},
                     "camera": {"type": "string", "description": "the camera's name or room, as said"},
                     "direction": {"type": "string", "enum": ["left", "right", "up", "down", "zoom_in", "zoom_out"]},
@@ -525,6 +529,9 @@ class Assistant:
         self.cameras = Cameras(store)
         self.detector = Detector()
         self.camera_alerts = CameraAlerts(self)
+        from .recorder import Recorder
+
+        self.recorder = Recorder(self, self.cfg.data_dir / "recordings")
         from .telegram import TelegramBot
 
         self.telegram = TelegramBot(self)
@@ -1239,6 +1246,34 @@ class Assistant:
                 if not on:
                     await self.camera_alerts.stop_police_lights()
                 return {"anti_intruder_mode": "on" if on else "off", "cameras_watched": [c["name"] for c in items] if on else []}
+            if action in ("away_on", "away_off"):
+                away = action == "away_on"
+                patch: dict[str, Any] = {"recording": {"away": away}}
+                if not away:
+                    patch["cameras"] = {"guard": False}
+                await self.store.update(patch)
+                if not away:
+                    await self.camera_alerts.stop_police_lights()
+                s = await self.store.get()
+                return {"away": away, "recording_enabled": s.recording.enabled,
+                        "records_when_away": s.recording.enabled and s.recording.when_away,
+                        **({} if away else {"anti_intruder_mode": "off"})}
+            if action in ("record_on", "record_off"):
+                await self.store.update({"recording": {"enabled": action == "record_on"}})
+                s = await self.store.get()
+                return {"recording_enabled": s.recording.enabled, "recording_now": await self.recorder.why(s) or "no (waits for its rules)",
+                        "keeps": "only pieces where something happened" if s.recording.keep == "events" else "everything",
+                        "days_kept": s.recording.days}
+            if action == "recordings":
+                items = self.recorder.list(since=time.time() - 3 * 86400)
+                s = await self.store.get()
+                tz = await localtime.zone(s, self.weather)
+                out_items = []
+                for m in items[:12]:
+                    when = dt.datetime.fromtimestamp(m["start"], tz) if tz else dt.datetime.fromtimestamp(m["start"]).astimezone()
+                    labs = [("movimiento" if x == "motion" else label_es(x)) if language == "es" else x for x in m.get("labels") or []]
+                    out_items.append({"camera": m["camera"], "when": when.strftime("%a %d %H:%M"), "what": labs or ["context"]})
+                return {"recordings_last_3_days": out_items, "total_saved": len(self.recorder.list())}
             if action == "list":
                 items = [c for c in await cams.items() if c.get("enabled", True)]
                 return {"cameras": [{"name": c["name"], "room": c.get("room", ""), "can_move": bool(c.get("ptz"))} for c in items]}

@@ -128,6 +128,7 @@ async def bootstrap(c: Context) -> None:
         asyncio.create_task(c.discover.warm((await c.store.get()).general.language))
     # Camera alerts and the Telegram bot run in the background (each idles when not set up).
     c.assistant.camera_alerts.start()
+    c.assistant.recorder.start()
     c.assistant.telegram.start()
 
 
@@ -142,6 +143,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     finally:
         context.timers.shutdown()
         await context.assistant.camera_alerts.close()
+        await context.assistant.recorder.close()
         await context.assistant.telegram.close()
         await context.assistant.cameras.close()
         await context.yt_streams.close()

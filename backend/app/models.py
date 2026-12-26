@@ -157,6 +157,24 @@ class TelegramSettings(BaseModel):
     ai: Literal["gpt", "nova"] = "gpt"
 
 
+class RecordingSettings(BaseModel):
+    # Camera recordings on the server (Admin > Recordings): 5-minute pieces, kept when something happened.
+    enabled: bool = False
+    always: bool = False  # record all the time (still only keeping what matters, unless keep = "all")
+    when_guard: bool = True  # while anti-intruder mode is on
+    when_away: bool = True  # while nobody is home ("salí de casa")
+    when_schedule: bool = False  # between two hours
+    schedule_from: str = "22:00"
+    schedule_to: str = "06:00"
+    schedule_days: list[int] = []  # 0 = Monday; empty = every day
+    away: bool = False  # nobody is home now
+    keep: Literal["events", "all"] = "events"  # events: only pieces with something in them (and the ones around)
+    motion: bool = True  # unusual motion counts as something, not only people, vehicles and animals
+    days: int = Field(default=7, ge=1, le=365)
+    max_gb: float = Field(default=100, ge=1, le=4000)
+    quality: Literal["high", "low"] = "high"
+
+
 class Settings(BaseModel):
     general: GeneralSettings = GeneralSettings()
     appearance: AppearanceSettings = AppearanceSettings()
@@ -166,6 +184,7 @@ class Settings(BaseModel):
     lights: LightsSettings = LightsSettings()
     cameras: CamerasSettings = CamerasSettings()
     telegram: TelegramSettings = TelegramSettings()
+    recording: RecordingSettings = RecordingSettings()
 
 
 SETTINGS_SECTIONS = tuple(Settings.model_fields.keys())

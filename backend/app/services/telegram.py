@@ -78,16 +78,31 @@ TEXT = {
         "displays": "Pantallas", "online": "conectada", "offline": "desconectada",
         "guard_on": "Modo anti-intrusos: activado", "guard_off": "Modo anti-intrusos: desactivado",
         "intruder": "Intruso · {camera}", "warned": "Las pantallas le ordenaron salir (en inglés).",
+        "security": "Seguridad", "home": "Casa", "assistant": "Asistente", "ask_nova_btn": "Pregúntale a Nova",
+        "ask_nova": "Escríbeme lo que quieras: «apaga las luces», «¿qué hay en la cámara?», «pon una alarma a las 7».",
+        "away_btn_on": "Salí de casa", "away_btn_off": "Ya llegué", "away_on": "Fuera de casa: sí", "away_off": "Fuera de casa: no",
+        "away_set": "Listo: nadie en casa. Grabo si algo pasa.", "away_unset": "Bienvenido. Dejo de grabar por estar fuera.",
+        "recordings": "Grabaciones", "rec_on": "Grabación: activada", "rec_off": "Grabación: desactivada",
+        "rec_now": "Grabando ahora ({why})", "rec_idle": "No está grabando ahora", "rec_disabled": "La grabación está desactivada (actívala aquí o en Lumi Admin > Grabaciones).",
+        "why_always": "siempre", "why_guard": "modo anti-intrusos", "why_away": "fuera de casa", "why_schedule": "horario",
+        "rec_saved": "Guardadas: {n} · {size} · se borran a los {days} días", "no_recordings": "Aún no hay grabaciones guardadas.",
+        "rec_clip": "Ver clip", "rec_full": "Video completo", "rec_delete": "Borrar", "rec_confirm": "Sí, borrar", "rec_deleted": "Grabación borrada.",
+        "rec_gone": "Esa grabación ya no existe.", "rec_sending": "Preparando el video…", "more": "Más", "context_only": "minutos alrededor de un evento",
+        "happened": "Qué pasó", "described": "Lo que se ve:", "talk": "{camera} · el intruso habló\nDijo: «{heard}»\nLe respondí: «{reply}»",
+        "guard_short_on": "Anti-intrusos: activado", "guard_short_off": "Anti-intrusos: desactivado",
         "help": ("Esto es lo que puedo hacer:\n\n"
-                 "/menu · el panel de control\n/camaras · fotos de las cámaras\n/luces · encender, apagar, colores y escenas\n"
-                 "/musica · buscar, reproducir, pausar, volumen\n/alarmas · alarmas y temporizadores\n/skills · tus skills\n"
-                 "/clima · el tiempo\n/alertas · alertas de las cámaras\n/estado · cómo está la casa\n\n"
+                 "/menu · el panel de control\n\nSeguridad\n/seguridad · cámaras, alertas, anti-intrusos y grabaciones\n"
+                 "/camaras · fotos de las cámaras\n/grabaciones · ver, descargar y borrar grabaciones\n/alertas · alertas de las cámaras\n"
+                 "/salgo · salí de casa (graba si algo pasa)\n/llegue · ya llegué\n\nCasa\n/luces · encender, apagar, colores y escenas\n"
+                 "/musica · buscar, reproducir, pausar, volumen\n\nAsistente\n/alarmas · alarmas y temporizadores\n/skills · tus skills\n"
+                 "/clima · el tiempo\n/estado · cómo está la casa\n\n"
                  "También puedes escribirme como le hablas a Nova: «enciende las luces en azul», «pon música relajante», "
                  "«¿qué ves en la cámara de la sala?»."),
-        "commands": [("menu", "Panel de control"), ("camaras", "Fotos de las cámaras"), ("luces", "Controlar las luces"),
-                     ("musica", "Controlar la música"), ("alarmas", "Alarmas y temporizadores"), ("skills", "Tus skills"),
-                     ("clima", "El tiempo"), ("alertas", "Alertas de las cámaras"), ("estado", "Cómo está la casa"),
-                     ("ayuda", "Qué puedo hacer")],
+        "commands": [("menu", "Panel de control"), ("seguridad", "Cámaras, alertas, anti-intrusos, grabaciones"),
+                     ("camaras", "Fotos de las cámaras"), ("grabaciones", "Ver y descargar grabaciones"), ("salgo", "Salí de casa"),
+                     ("llegue", "Ya llegué"), ("luces", "Controlar las luces"), ("musica", "Controlar la música"),
+                     ("alarmas", "Alarmas y temporizadores"), ("skills", "Tus skills"), ("clima", "El tiempo"),
+                     ("alertas", "Alertas de las cámaras"), ("estado", "Cómo está la casa"), ("ayuda", "Qué puedo hacer")],
     },
     "en": {
         "title": "Lumi · Control panel",
@@ -121,16 +136,31 @@ TEXT = {
         "displays": "Displays", "online": "connected", "offline": "offline",
         "guard_on": "Anti-intruder mode: on", "guard_off": "Anti-intruder mode: off",
         "intruder": "Intruder · {camera}", "warned": "The displays told them to leave.",
+        "security": "Security", "home": "House", "assistant": "Assistant", "ask_nova_btn": "Ask Nova",
+        "ask_nova": "Write anything: «turn off the lights», «what's on the camera?», «set an alarm for 7».",
+        "away_btn_on": "I've left home", "away_btn_off": "I'm back", "away_on": "Away from home: yes", "away_off": "Away from home: no",
+        "away_set": "Done: nobody home. I record if anything happens.", "away_unset": "Welcome back. I stop recording for being away.",
+        "recordings": "Recordings", "rec_on": "Recording: on", "rec_off": "Recording: off",
+        "rec_now": "Recording now ({why})", "rec_idle": "Not recording now", "rec_disabled": "Recording is off (turn it on here or in Lumi Admin > Recordings).",
+        "why_always": "always", "why_guard": "anti-intruder mode", "why_away": "away from home", "why_schedule": "schedule",
+        "rec_saved": "Saved: {n} · {size} · deleted after {days} days", "no_recordings": "No recordings saved yet.",
+        "rec_clip": "Watch clip", "rec_full": "Full video", "rec_delete": "Delete", "rec_confirm": "Yes, delete", "rec_deleted": "Recording deleted.",
+        "rec_gone": "That recording no longer exists.", "rec_sending": "Preparing the video…", "more": "More", "context_only": "minutes around an event",
+        "happened": "What happened", "described": "What it shows:", "talk": "{camera} · the intruder spoke\nSaid: «{heard}»\nI answered: «{reply}»",
+        "guard_short_on": "Anti-intruder: on", "guard_short_off": "Anti-intruder: off",
         "help": ("Here is what I can do:\n\n"
-                 "/menu · the control panel\n/camaras · camera photos\n/luces · lights on, off, colors and scenes\n"
-                 "/musica · search, play, pause, volume\n/alarmas · alarms and timers\n/skills · your skills\n"
-                 "/clima · the weather\n/alertas · camera alerts\n/estado · how the house is\n\n"
+                 "/menu · the control panel\n\nSecurity\n/seguridad · cameras, alerts, anti-intruder and recordings\n"
+                 "/camaras · camera photos\n/grabaciones · watch, download and delete recordings\n/alertas · camera alerts\n"
+                 "/salgo · I've left home (records if anything happens)\n/llegue · I'm back\n\nHouse\n/luces · lights on, off, colors and scenes\n"
+                 "/musica · search, play, pause, volume\n\nAssistant\n/alarmas · alarms and timers\n/skills · your skills\n"
+                 "/clima · the weather\n/estado · how the house is\n\n"
                  "You can also write to me as you talk to Nova: «turn the lights blue», «play relaxing music», "
                  "«what do you see on the living room camera?»."),
-        "commands": [("menu", "Control panel"), ("camaras", "Camera photos"), ("luces", "Control the lights"),
-                     ("musica", "Control the music"), ("alarmas", "Alarms and timers"), ("skills", "Your skills"),
-                     ("clima", "The weather"), ("alertas", "Camera alerts"), ("estado", "How the house is"),
-                     ("ayuda", "What I can do")],
+        "commands": [("menu", "Control panel"), ("seguridad", "Cameras, alerts, anti-intruder, recordings"),
+                     ("camaras", "Camera photos"), ("grabaciones", "Watch and download recordings"), ("salgo", "I've left home"),
+                     ("llegue", "I'm back"), ("luces", "Control the lights"), ("musica", "Control the music"),
+                     ("alarmas", "Alarms and timers"), ("skills", "Your skills"), ("clima", "The weather"),
+                     ("alertas", "Camera alerts"), ("estado", "How the house is"), ("ayuda", "What I can do")],
     },
 }
 
@@ -297,12 +327,40 @@ class TelegramBot:
         if alert.get("guard"):
             caption += f"\n{T['warned']}"
         markup = kb([[(T["photo_now"], f"cam:{alert['camera_id']}"), (T["what"], f"look:{alert['camera_id']}")],
-                     [(T["mute1"], "mute:1"), (T["alerts"], "alerts")]])
+                     [(T["mute1"], "mute:1"), (T["security"], "sec")]])
+        sent: list[tuple[int, int]] = []
         for chat in s.chats:
             try:
-                await self.send_photo(int(chat["id"]), photo, caption, markup)
+                msg = await self.send_photo(int(chat["id"]), photo, caption, markup)
+                if isinstance(msg, dict) and msg.get("message_id"):
+                    sent.append((int(chat["id"]), int(msg["message_id"])))
             except TelegramError as e:
                 log.warning("telegram alert to %s failed: %s", chat.get("name"), e)
+        return sent
+
+    async def send_description(self, sent: list[tuple[int, int]], text: str) -> None:
+        """What the AI sees in an alert's photo, as an answer to that photo."""
+        T = await self._t()
+        for chat_id, mid in sent:
+            with contextlib.suppress(TelegramError):
+                await self.call("sendMessage", {"chat_id": chat_id, "text": f"{T['described']}\n{text}"[:4000],
+                                                "reply_parameters": {"message_id": mid, "allow_sending_without_reply": True}})
+
+    async def notify_talk(self, camera: str, heard: str, reply: str) -> None:
+        s = (await self.a.store.get()).telegram
+        if not s.enabled or not s.alerts or not await self.token():
+            return
+        T = TEXT[s.language]
+        for chat in s.chats:
+            with contextlib.suppress(TelegramError):
+                await self.send(int(chat["id"]), T["talk"].format(camera=camera, heard=heard[:500], reply=reply[:500]))
+
+    async def send_video(self, chat_id: int, mp4: bytes, caption: str, name: str = "lumi.mp4", document: bool = False) -> Any:
+        kind = "document" if document else "video"
+        data: dict[str, Any] = {"chat_id": chat_id, "caption": caption[:1000]}
+        if not document:
+            data["supports_streaming"] = "true"
+        return await self.call("sendDocument" if document else "sendVideo", data, files={kind: (name, mp4, "video/mp4")}, timeout=300)
 
     async def test(self) -> int:
         T = await self._t()
@@ -396,6 +454,14 @@ class TelegramBot:
             await self.music_menu(chat_id)
         elif cmd in ("/alertas", "/alerts"):
             await self.alerts_menu(chat_id)
+        elif cmd in ("/seguridad", "/security"):
+            await self.security_menu(chat_id)
+        elif cmd in ("/grabaciones", "/recordings"):
+            await self.recordings_menu(chat_id)
+        elif cmd in ("/salgo", "/away"):
+            await self.set_away(chat_id, True)
+        elif cmd in ("/llegue", "/back", "/home"):
+            await self.set_away(chat_id, False)
         elif cmd in ("/alarmas", "/alarms", "/timers"):
             await self.timers_menu(chat_id)
         elif cmd in ("/skills",):
@@ -468,6 +534,12 @@ class TelegramBot:
         if cams:
             lines.append(f"{T['cameras']}: {', '.join(c['name'] for c in cams)}")
         lines.append(f"{T['alerts']}: {await self._alerts_state()}")
+        lines.append(T["guard_short_on" if settings.cameras.guard else "guard_short_off"])
+        if settings.recording.enabled:
+            why = await self.a.recorder.why(settings)
+            lines.append(T["rec_now"].format(why=T[f"why_{why}"]) if why else T["rec_idle"])
+        if settings.recording.away:
+            lines.append(T["away_on"])
         return "\n".join(lines)
 
     async def _alerts_state(self) -> str:
@@ -479,20 +551,124 @@ class TelegramBot:
             return T["alerts_muted"].format(t=await self._now_text(s.cameras.alerts_muted_until))
         return T["alerts_on"]
 
-    def _menu_kb(self, T: dict[str, Any]) -> dict[str, Any]:
-        return kb([[(T["cameras"], "cams"), (T["lights"], "lights")],
-                   [(T["music"], "music"), (T["timers"], "timers")],
-                   [(T["skills"], "skills"), (T["weather"], "weather")],
-                   [(T["alerts"], "alerts"), (T["night"], "night")],
+    def _menu_kb(self, T: dict[str, Any], away: bool = False) -> dict[str, Any]:
+        return kb([[(T["security"], "sec"), (T["home"], "home")],
+                   [(T["assistant"], "asst"), (T["ask_nova_btn"], "ask:nova")],
+                   [(T["away_btn_off"] if away else T["away_btn_on"], "away:0" if away else "away:1")],
                    [(T["refresh"], "menu")]])
+
+    async def _show(self, chat_id: int, message_id: int | None, text: str, markup: dict[str, Any]) -> None:
+        if message_id:
+            await self.edit(chat_id, message_id, text, markup)
+        else:
+            await self.send(chat_id, text, markup)
 
     async def menu(self, chat_id: int, message_id: int | None = None) -> None:
         T = await self._t()
         text = await self.status_text()
-        if message_id:
-            await self.edit(chat_id, message_id, text, self._menu_kb(T))
+        away = (await self.a.store.get()).recording.away
+        await self._show(chat_id, message_id, text, self._menu_kb(T, away))
+
+    async def security_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        T = await self._t()
+        s = await self.a.store.get()
+        why = await self.a.recorder.why(s)
+        lines = [T["security"], "", T["guard_short_on" if s.cameras.guard else "guard_short_off"],
+                 f"{T['alerts']}: {await self._alerts_state()}",
+                 (T["rec_now"].format(why=T[f"why_{why}"]) if why else T["rec_idle"]) if s.recording.enabled else T["rec_off"],
+                 T["away_on" if s.recording.away else "away_off"]]
+        rows = [[(T["cameras"], "cams"), (T["recordings"], "recs")],
+                [(T["alerts"], "alerts"), (T["guard_short_on" if s.cameras.guard else "guard_short_off"], "guard:sec")],
+                [(T["rec_on" if s.recording.enabled else "rec_off"], "rect:sec"), (T["away_on" if s.recording.away else "away_off"], "away:t")],
+                [(T["menu"], "menu")]]
+        await self._show(chat_id, message_id, "\n".join(lines), kb(rows))
+
+    async def home_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        T = await self._t()
+        rows = [[(T["lights"], "lights"), (T["music"], "music")],
+                [(T["night"], "night"), (T["favorites"], "favs")],
+                [(T["menu"], "menu")]]
+        await self._show(chat_id, message_id, T["home"], kb(rows))
+
+    async def assistant_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        T = await self._t()
+        rows = [[(T["timers"], "timers"), (T["skills"], "skills")],
+                [(T["weather"], "weather"), (T["ask_nova_btn"], "ask:nova")],
+                [(T["menu"], "menu")]]
+        await self._show(chat_id, message_id, T["assistant"], kb(rows))
+
+    # ---------------------------------------------------------------- recordings
+    def _size(self, n: float) -> str:
+        return f"{n / 1024**3:.1f} GB" if n >= 1024**3 else f"{n / 1024**2:.0f} MB"
+
+    async def _when(self, ts: float) -> str:
+        s = await self.a.store.get()
+        tz = await localtime.zone(s, getattr(self.a, "weather", None))
+        d = dt.datetime.fromtimestamp(ts, tz) if tz else dt.datetime.fromtimestamp(ts).astimezone()
+        return d.strftime("%d/%m %H:%M")
+
+    def _labels(self, labels: list[str], lang: str) -> str:
+        names = {"motion": "movimiento" if lang == "es" else "motion"}
+        return ", ".join(names.get(x) or (label_es(x) if lang == "es" else x) for x in labels)
+
+    async def recordings_menu(self, chat_id: int, message_id: int | None = None, page: int = 0) -> None:
+        T = await self._t()
+        lang = await self._lang()
+        s = await self.a.store.get()
+        rec = self.a.recorder
+        items = rec.list()
+        lines = [T["recordings"]]
+        if not s.recording.enabled:
+            lines.append(T["rec_disabled"])
         else:
-            await self.send(chat_id, text, self._menu_kb(T))
+            why = await rec.why(s)
+            lines.append(T["rec_now"].format(why=T[f"why_{why}"]) if why else T["rec_idle"])
+        used = await asyncio.to_thread(rec.usage)
+        lines.append(T["rec_saved"].format(n=len(items), size=self._size(used), days=s.recording.days))
+        if not items:
+            lines.append(T["no_recordings"])
+        per = 8
+        chunk = items[page * per:(page + 1) * per]
+        rows: list[list[tuple[str, str]]] = []
+        for m in chunk:
+            what = self._labels(m.get("labels") or [], lang) or T["context_only"]
+            rows.append([(f"{await self._when(m['start'])} · {m['camera']} · {what}"[:60], f"rv:{m['id']}")])
+        if len(items) > (page + 1) * per:
+            rows.append([(T["more"], f"recs:{page + 1}")])
+        rows.append([(T["rec_on" if s.recording.enabled else "rec_off"], "rect:recs"), (T["refresh"], "recs")])
+        rows.append([(T["security"], "sec"), (T["menu"], "menu")])
+        await self._show(chat_id, message_id, "\n".join(lines), kb(rows))
+
+    async def recording_view(self, chat_id: int, rec_id: str) -> None:
+        T = await self._t()
+        lang = await self._lang()
+        rec = self.a.recorder
+        m = rec.get(rec_id)
+        if not m:
+            await self.send(chat_id, T["rec_gone"])
+            return
+        start, end = await self._when(m["start"]), (await self._when(m["end"]))[-5:]
+        lines = [f"{m['camera']} · {start}–{end} · {self._size(m.get('size', 0))}"]
+        if m.get("events"):
+            lines.append(f"{T['happened']}:")
+            seen: set[str] = set()
+            for e in m["events"]:
+                key = ",".join(e["labels"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                lines.append(f"· {(await self._when(e['t']))[-5:]} {self._labels(e['labels'], lang)}")
+                if len(seen) >= 8:
+                    break
+        else:
+            lines.append(T["context_only"])
+        markup = kb([[(T["rec_clip"], f"rc:{rec_id}"), (T["rec_full"], f"rf:{rec_id}")],
+                     [(T["rec_delete"], f"rd:{rec_id}"), (T["recordings"], "recs")]])
+        thumb = rec.thumb(rec_id)
+        if thumb:
+            await self.send_photo(chat_id, thumb.read_bytes(), "\n".join(lines), markup)
+        else:
+            await self.send(chat_id, "\n".join(lines), markup)
 
     async def cameras_menu(self, chat_id: int, message_id: int | None = None, photos: bool = False) -> None:
         T = await self._t()
@@ -505,7 +681,7 @@ class TelegramBot:
             for c in cams:
                 await self.camera_photo(chat_id, c["id"])
             return
-        markup = kb([[(c["name"], f"cam:{c['id']}")] for c in cams] + [[(T["menu"], "menu")]])
+        markup = kb([[(c["name"], f"cam:{c['id']}")] for c in cams] + [[(T["security"], "sec"), (T["menu"], "menu")]])
         if message_id:
             await self.edit(chat_id, message_id, T["cameras"], markup)
         else:
@@ -608,7 +784,7 @@ class TelegramBot:
                 for c in s.cameras.items if c.get("enabled", True)]
         rows.append([(T["mute1"], "mute:1"), (T["mute8"], "mute:8"), (T["resume"], "mute:0")])
         rows.append([(T["guard_on" if s.cameras.guard else "guard_off"], "guard")])
-        rows.append([(T["menu"], "menu")])
+        rows.append([(T["security"], "sec"), (T["menu"], "menu")])
         if message_id:
             await self.edit(chat_id, message_id, text, kb(rows))
         else:
@@ -622,7 +798,7 @@ class TelegramBot:
         else:
             text = T["favorites"]
             rows = [[((f["title"] + (f" · {f['subtitle']}" if f.get("subtitle") else ""))[:60], f"fav:{f['id']}")] for f in favs]
-        rows.append([(T["back"], "music"), (T["menu"], "menu")])
+        rows.append([(T["music"], "music"), (T["home"], "home")])
         await (self.edit(chat_id, message_id, text, kb(rows)) if message_id else self.send(chat_id, text, kb(rows)))
 
     async def timers_menu(self, chat_id: int, message_id: int | None = None, note: str = "") -> None:
@@ -665,8 +841,21 @@ class TelegramBot:
 
     async def night_menu(self, chat_id: int, message_id: int | None = None) -> None:
         T = await self._t()
-        rows = [[(T["night_on"], "n:1"), (T["night_off"], "n:0")], [(T["menu"], "menu")]]
+        rows = [[(T["night_on"], "n:1"), (T["night_off"], "n:0")], [(T["home"], "home"), (T["menu"], "menu")]]
         await (self.edit(chat_id, message_id, T["night_title"], kb(rows)) if message_id else self.send(chat_id, T["night_title"], kb(rows)))
+
+    async def set_away(self, chat_id: int, away: bool, message_id: int | None = None) -> None:
+        T = await self._t()
+        await self.a.store.update({"recording": {"away": away}})
+        s = await self.a.store.get()
+        note = T["away_set" if away else "away_unset"]
+        if away and not s.recording.enabled:
+            note += "\n" + T["rec_disabled"]
+        if message_id:
+            await self.menu(chat_id, message_id)
+            await self.send(chat_id, note)
+        else:
+            await self.send(chat_id, note, self._menu_kb(T, away))
 
     async def _answer_prompt(self, chat_id: int, what: str, text: str) -> None:
         """The message after «Search and play», «New alarm»…: said to Nova in full words."""
@@ -703,6 +892,55 @@ class TelegramBot:
             target = None if is_photo else mid
             if head == "menu":
                 await self.menu(chat_id, target)
+            elif head == "sec":
+                await self.security_menu(chat_id, target)
+            elif head == "home":
+                await self.home_menu(chat_id, target)
+            elif head == "asst":
+                await self.assistant_menu(chat_id, target)
+            elif head == "away":
+                cur = (await self.a.store.get()).recording.away
+                away = (not cur) if rest == "t" else rest == "1"
+                if rest == "t":
+                    await self.a.store.update({"recording": {"away": away}})
+                    await self.security_menu(chat_id, target)
+                    toast = T["away_set" if away else "away_unset"]
+                else:
+                    await self.set_away(chat_id, away, target)
+            elif head == "rect":
+                s0 = await self.a.store.get()
+                await self.a.store.update({"recording": {"enabled": not s0.recording.enabled}})
+                await (self.recordings_menu(chat_id, target) if rest == "recs" else self.security_menu(chat_id, target))
+            elif head == "recs":
+                await self.recordings_menu(chat_id, target, int(rest or 0))
+            elif head == "rv":
+                await self.call("answerCallbackQuery", {"callback_query_id": q["id"]})
+                await self.recording_view(chat_id, rest)
+                return
+            elif head in ("rc", "rf"):
+                m = self.a.recorder.get(rest)
+                if not m:
+                    toast = T["rec_gone"]
+                else:
+                    await self.call("answerCallbackQuery", {"callback_query_id": q["id"], "text": T["rec_sending"]})
+                    await self.call("sendChatAction", {"chat_id": chat_id, "action": "upload_video"})
+                    caption = f"{m['camera']} · {await self._when(m['start'])}"
+                    path = self.a.recorder.video(rest)
+                    if head == "rf" and path and path.stat().st_size < 48 * 1024**2:
+                        await self.send_video(chat_id, path.read_bytes(), caption, f"{rest}.mp4", document=True)
+                    elif head == "rf":
+                        await self.send_video(chat_id, await self.a.recorder.clip(rest, 0, m["duration"]), caption, f"{rest}.mp4", document=True)
+                    else:
+                        await self.send_video(chat_id, await self.a.recorder.clip(rest), caption)
+                    return
+            elif head == "rd":
+                await self.call("answerCallbackQuery", {"callback_query_id": q["id"]})
+                await self.send(chat_id, T["rec_delete"] + "?", kb([[(T["rec_confirm"], f"rdy:{rest}"), (T["cancel"], "recs")]]))
+                return
+            elif head == "rdy":
+                ok = self.a.recorder.delete(rest)
+                await self.recordings_menu(chat_id, target)
+                toast = T["rec_deleted"] if ok else T["rec_gone"]
             elif head == "cams":
                 await self.cameras_menu(chat_id, target)
             elif head == "cam":
@@ -808,7 +1046,7 @@ class TelegramBot:
                 await self.a.store.update({"cameras": {"guard": not s.cameras.guard}})
                 if s.cameras.guard:
                     await self.a.camera_alerts.stop_police_lights()
-                await self.alerts_menu(chat_id, target)
+                await (self.security_menu(chat_id, target) if rest == "sec" else self.alerts_menu(chat_id, target))
             elif head == "mute":
                 hours = int(rest or 0)
                 await self.a.store.update({"cameras": {"alerts_muted_until": time.time() + hours * 3600 if hours else 0}})

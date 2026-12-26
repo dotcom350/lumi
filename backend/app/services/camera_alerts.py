@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any
 
 from .cameras import CameraError
 from .detector import draw, label_es
+from .intruder import Intruder
+from .recorder import EVENT_LABELS
 
 if TYPE_CHECKING:
     from .assistant import Assistant
@@ -31,12 +33,8 @@ log = logging.getLogger("lumi.alerts")
 CHECK_EVERY_S = 0.9
 CONFIRM_FRAMES = 2
 KEEP_ALERTS = 40
-FLASH_STEPS = 98  # 0.4 s each, about 40 s (the lights API takes 100 steps at most)
-GUARD_LINES = [
-    "Hey! What are you doing here? I can see you. Get out of here right now. I'm calling the police.",
-    "I can see you. You are being recorded. Leave now. The police are on their way.",
-    "Warning! You are on private property and I am watching you. Get out of here as fast as you can. I'm calling the police.",
-]
+FLASH_S = 40  # police lights: the strip's own red and blue effect this long, then back to how they were
+MOTION_PIXELS = 0.06  # share of the picture that changed: unusual motion (for recordings)
 KEEP_EVENTS = 40  # per camera: what appeared, for the detection view
 GONE_AFTER_S = 20  # a thing unseen this long and seen again is a new event
 
@@ -46,7 +44,9 @@ class CameraAlerts:
         self.a = assistant
         self.recent: deque[dict[str, Any]] = deque(maxlen=KEEP_ALERTS)
         self._last_warning: dict[str, float] = {}
-        self._warnings = 0
+        self.intruder = Intruder(assistant)
+        self._small: dict[str, Any] = {}
+        self._moving: dict[str, int] = {}
         self._flash_until = 0.0
         self._restore: dict[str, Any] = {"power": False}
         self.latest: dict[str, tuple[float, float, list[dict[str, Any]]]] = {}  # camera -> (frame time, checked at, found)
@@ -72,7 +72,9 @@ class CameraAlerts:
         while True:
             try:
                 guard = (await self.a.store.get()).cameras.guard
-                wanted = {c["id"] for c in await self.a.cameras.items() if c.get("enabled", True) and (c.get("alerts") or guard)}
+                recording = self.a.recorder.recording
+                wanted = {c["id"] for c in await self.a.cameras.items()
+                          if c.get("enabled", True) and (c.get("alerts") or guard or c["id"] in recording)}
                 if not self.a.detector.available:
                     wanted = set()
                 for cid in list(self._tasks):
@@ -121,7 +123,8 @@ class CameraAlerts:
                 now = time.time()
                 people = [f for f in found if f["label"] == "person"]
                 guard_streak = guard_streak + 1 if people else 0
-                if (settings.cameras.guard and guard_streak >= CONFIRM_FRAMES
+                await self._for_recording(camera_id, jpg, found, settings)
+                if (settings.cameras.guard and guard_streak >= CONFIRM_FRAMES and camera_id not in self.intruder.talking
                         and now - self._last_warning.get(camera_id, 0) >= settings.cameras.guard_repeat_s):
                     self._last_warning[camera_id] = now
                     asyncio.create_task(self.warn_intruder(cam, jpg, people))
@@ -139,6 +142,28 @@ class CameraAlerts:
         finally:
             feed.viewers -= 1
             feed.last_viewer = time.monotonic()
+
+    async def _for_recording(self, camera_id: str, jpg: bytes, found: list[dict[str, Any]], settings: Any) -> None:
+        """While a camera records: people, vehicles, animals and unusual motion keep its pieces."""
+        rec = self.a.recorder
+        if camera_id not in rec.recording:
+            self._small.pop(camera_id, None)
+            return
+        seen = sorted({f["label"] for f in found if f["label"] in EVENT_LABELS})
+        if seen:
+            rec.mark(camera_id, seen, "object")
+        if not settings.recording.motion:
+            return
+        try:
+            small, changed = await asyncio.to_thread(_motion, self._small.get(camera_id), jpg)
+        except Exception:  # noqa: BLE001
+            return
+        self._small[camera_id] = small
+        # A part of the picture moving, twice in a row (not the whole picture: lights, night vision)
+        moving = MOTION_PIXELS <= changed <= 0.6
+        self._moving[camera_id] = self._moving.get(camera_id, 0) + 1 if moving else 0
+        if self._moving[camera_id] >= 2:
+            rec.mark(camera_id, ["motion"], "motion")
 
     async def detections(self, camera_id: str) -> list[dict[str, Any]]:
         """What is in the camera's picture now (for the boxes drawn over the live view)."""
@@ -191,9 +216,23 @@ class CameraAlerts:
     async def warn_intruder(self, cam: dict[str, Any], jpg: bytes, people: list[dict[str, Any]]) -> str:
         """Anti-intruder mode: every display tells the person, out loud and in English, to leave."""
         settings = await self.a.store.get()
-        text = settings.cameras.guard_message.strip() or GUARD_LINES[self._warnings % len(GUARD_LINES)]
-        self._warnings += 1
         log.warning("anti-intruder: person on %s, warning out loud", cam["name"])
+        if settings.cameras.guard_lights:
+            asyncio.create_task(self.police_lights())
+        text = await self.intruder.line(cam, jpg)
+        await self.say(text)
+        # The owner sees who it was, once per alert cooldown (not every warning)
+        now = time.time()
+        if now - self._last_alert.get(cam["id"], 0) >= settings.cameras.alert_cooldown_s:
+            self._last_alert[cam["id"]] = now
+            asyncio.create_task(self.alert(cam, jpg, people, guard=True))
+        # Then listen through the camera: if they answer, the house answers back
+        asyncio.create_task(self._talk(cam, text))
+        return text
+
+    async def say(self, text: str) -> None:
+        """Out loud on every display, in English."""
+        settings = await self.a.store.get()
         msg: dict[str, Any] = {"type": "say", "text": text, "tone": "error"}
         try:
             clip = await self.a.speech.synthesize(text, "en", settings)
@@ -202,17 +241,23 @@ class CameraAlerts:
             log.warning("anti-intruder voice failed: %s", e)
         with contextlib.suppress(Exception):
             await self.a.hub.to_all_displays(msg)
-        if settings.cameras.guard_lights:
-            await self.police_lights()
-        # The owner sees who it was, once per alert cooldown (not every warning)
-        now = time.time()
-        if now - self._last_alert.get(cam["id"], 0) >= settings.cameras.alert_cooldown_s:
-            self._last_alert[cam["id"]] = now
-            await self.alert(cam, jpg, people, guard=True)
-        return text
+
+    async def _talk(self, cam: dict[str, Any], said: str) -> None:
+        async def speak(reply: str, heard: str) -> None:
+            self._last_warning[cam["id"]] = time.time()
+            await self.say(reply)
+            with contextlib.suppress(Exception):
+                await self.a.telegram.notify_talk(cam["name"], heard, reply)
+
+        try:
+            await self.intruder.converse(cam, said, speak)
+        except Exception as e:  # noqa: BLE001
+            log.warning("talking to the intruder failed: %s", e)
+        finally:
+            self._last_warning[cam["id"]] = time.time()
 
     async def police_lights(self) -> bool:
-        """Red and blue flashes for about 40 s, then the lights go back to how they were."""
+        """Red and blue, changing, for about 40 s; then the lights go back to how they were."""
         lights = self.a.lights
         try:
             if not await lights.configured():
@@ -229,12 +274,13 @@ class CameraAlerts:
                     self._restore = {"color": before["color"], "brightness": before.get("brightness")}
                 else:
                     self._restore = {"power": False}
-            steps: list[dict[str, Any]] = [{"power": True, "color": "red", "brightness": 100, "seconds": 0.4}]
-            for i in range(1, FLASH_STEPS):
-                steps.append({"color": "blue" if i % 2 else "red", "seconds": 0.4})
-            steps.append({**self._restore, "seconds": 0.1})
-            await lights.sequence(steps)
-            self._flash_until = now + FLASH_STEPS * 0.4
+            # The strip's own red-and-blue effect (it runs on the strip itself, as fast as it goes);
+            # quick colour changes sent one by one are more than the strip keeps up with.
+            await lights.sequence([
+                {"power": True, "effect": "fade_red_blue", "speed": 100, "brightness": 100, "seconds": FLASH_S},
+                {**self._restore, "seconds": 0.1},
+            ])
+            self._flash_until = now + FLASH_S
             return True
         except Exception as e:  # noqa: BLE001 - the voice warning matters more
             log.warning("anti-intruder lights failed: %s", e)
@@ -264,12 +310,24 @@ class CameraAlerts:
             "at": time.time(),
             "guard": guard,
         }
-        self.recent.appendleft({**alert, "jpg": photo})
+        entry = {**alert, "jpg": photo}
+        self.recent.appendleft(entry)
         log.info("camera alert on %s: %s", cam["name"], ", ".join(labels))
         with contextlib.suppress(Exception):
             await self.a.hub.to_all_displays({"type": "camera_alert", "alert": alert})
+        # The photo goes at once; what the AI sees in it follows a few seconds later
+        spanish_tg = settings.telegram.language == "es"
+        describing = asyncio.create_task(self.intruder.describe(cam, jpg, alert["labels_es" if spanish_tg else "labels"], spanish_tg))
+        sent: list[tuple[int, int]] = []
         with contextlib.suppress(Exception):
-            await self.a.telegram.send_alert(alert, photo)
+            sent = await self.a.telegram.send_alert(alert, photo) or []
+        description = ""
+        with contextlib.suppress(Exception):
+            description = await describing
+        if description:
+            entry["description"] = alert["description"] = description
+            with contextlib.suppress(Exception):
+                await self.a.telegram.send_description(sent, description)
         return alert
 
     def photo(self, alert_id: str) -> bytes | None:
@@ -290,3 +348,17 @@ def _thumb(jpg: bytes, found: list[dict[str, Any]]) -> bytes:
     out = io.BytesIO()
     img.save(out, "JPEG", quality=78)
     return out.getvalue()
+
+
+def _motion(before: Any, jpg: bytes) -> tuple[Any, float]:
+    """A tiny grey copy of the picture, and the share of it that changed since the last one."""
+    import io
+
+    from PIL import Image, ImageChops
+
+    small = Image.open(io.BytesIO(jpg)).convert("L").resize((64, 36))
+    if before is None or before.size != small.size:
+        return small, 0.0
+    diff = ImageChops.difference(small, before).point(lambda v: 255 if v > 28 else 0)
+    changed = sum(diff.histogram()[255:]) / (64 * 36)
+    return small, changed

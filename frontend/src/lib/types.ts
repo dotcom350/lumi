@@ -103,6 +103,22 @@ export interface Settings {
     guard_repeat_s?: number;
     guard_lights?: boolean;
   };
+  recording?: {
+    enabled: boolean;
+    always: boolean;
+    when_guard: boolean;
+    when_away: boolean;
+    when_schedule: boolean;
+    schedule_from: string;
+    schedule_to: string;
+    schedule_days: number[];
+    away: boolean;
+    keep: "events" | "all";
+    motion: boolean;
+    days: number;
+    max_gb: number;
+    quality: "high" | "low";
+  };
   telegram?: {
     enabled: boolean;
     chats: { id: number; name: string }[];
