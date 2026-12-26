@@ -65,7 +65,6 @@ const dayKey = (ts: number) => {
   const d = new Date(ts * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
-const dayStart = (key: string) => new Date(`${key}T00:00:00`).getTime() / 1000;
 const dayLabel = (key: string) => {
   const today = dayKey(Date.now() / 1000);
   const yesterday = dayKey(Date.now() / 1000 - 86400);
@@ -82,7 +81,9 @@ export function RecordingsPage() {
   const [camera, setCamera] = useState("");
   const [day, setDay] = useState("");
   const [current, setCurrent] = useState<Recording | null>(null);
-  const [seekTo, setSeekTo] = useState(0);
+  const [seek, setSeek] = useState({ t: 0, n: 0 });
+  const [now, setNow] = useState(0);
+  const [scrubbing, setScrubbing] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
@@ -102,23 +103,24 @@ export function RecordingsPage() {
   }, [load]);
 
   const cameras = useMemo(() => [...new Map(items.map((r) => [r.camera_id, r.camera])).entries()], [items]);
-  const forCamera = useMemo(() => items.filter((r) => !camera || r.camera_id === camera), [items, camera]);
-  const days = useMemo(() => [...new Set(forCamera.map((r) => dayKey(r.start)))].sort().reverse(), [forCamera]);
-  const shownDay = day && days.includes(day) ? day : days[0] ?? "";
-  const ofDay = useMemo(() => forCamera.filter((r) => dayKey(r.start) === shownDay).sort((a, b) => a.start - b.start), [forCamera, shownDay]);
+  /** Everything recorded by the chosen camera(s), oldest first: the reel. */
+  const reel = useMemo(() => items.filter((r) => !camera || r.camera_id === camera).sort((a, b) => a.start - b.start), [items, camera]);
+  const days = useMemo(() => [...new Set(reel.map((r) => dayKey(r.start)))].sort().reverse(), [reel]);
+  const shownDay = day && days.includes(day) ? day : current ? dayKey(current.start) : days[0] ?? "";
+  const ofDay = useMemo(() => reel.filter((r) => dayKey(r.start) === shownDay), [reel, shownDay]);
 
-  const play = (r: Recording, offset = 0) => {
+  const play = useCallback((r: Recording, offset = 0) => {
     setCurrent(r);
-    setSeekTo(offset);
-  };
+    setNow(offset);
+    setSeek((s) => ({ t: offset, n: s.n + 1 }));
+  }, []);
 
   const step = (dir: 1 | -1) => {
     if (!current) return;
-    const list = [...forCamera].sort((a, b) => a.start - b.start);
-    const i = list.findIndex((r) => r.id === current.id);
-    const next = list[i + dir];
+    const i = reel.findIndex((r) => r.id === current.id);
+    const next = reel[i + dir];
     if (next) {
-      setDay(dayKey(next.start));
+      setDay("");
       play(next);
     }
   };
@@ -132,7 +134,7 @@ export function RecordingsPage() {
   };
 
   return (
-    <Page title="Recordings" description="The cameras recorded on this server, only when something happens. Watch them on a timeline, download or delete them.">
+    <Page title="Recordings" description="The cameras recorded on this server, only when something happens. Drag along the reel to go through them, download or delete them.">
       <StatusCard status={status} />
       <Rules />
 
@@ -144,37 +146,58 @@ export function RecordingsPage() {
         <Notice>No recordings yet. When recording is on and something happens (a person, a vehicle, an animal or unusual motion), the minutes around it are saved here.</Notice>
       ) : (
         <>
-          <div className="flex flex-wrap items-center gap-2">
-            {cameras.length > 1 && (
-              <div className="flex gap-1 rounded-full border p-1">
-                <Chip on={!camera} onClick={() => setCamera("")}>
-                  All cameras
-                </Chip>
-                {cameras.map(([id, name]) => (
-                  <Chip key={id} on={camera === id} onClick={() => setCamera(id)}>
-                    {name}
-                  </Chip>
-                ))}
-              </div>
-            )}
-            <div className="flex flex-wrap gap-1">
-              {days.slice(0, 14).map((d) => (
-                <Chip key={d} on={d === shownDay} onClick={() => setDay(d)}>
-                  {dayLabel(d)}
+          {cameras.length > 1 && (
+            <div className="flex w-fit gap-1 rounded-full border p-1">
+              <Chip on={!camera} onClick={() => setCamera("")}>
+                All cameras
+              </Chip>
+              {cameras.map(([id, name]) => (
+                <Chip key={id} on={camera === id} onClick={() => setCamera(id)}>
+                  {name}
                 </Chip>
               ))}
             </div>
-          </div>
+          )}
 
           <Player
             rec={current}
-            seekTo={seekTo}
+            seek={seek}
+            scrubbing={scrubbing}
+            onTime={setNow}
             onEnded={() => step(1)}
             onStep={step}
             onSeekEvent={(r, off) => play(r, off)}
+            onStart={() => reel.length && play(reel[reel.length - 1])}
           />
 
-          <Timeline day={shownDay} items={ofDay} current={current} onPick={play} />
+          <Reel
+            items={reel}
+            current={current}
+            now={now}
+            scrubbing={scrubbing}
+            onScrub={(r, off) => {
+              if (current?.id !== r.id) setCurrent(r);
+              setNow(off);
+              setSeek((s) => ({ t: off, n: s.n + 1 }));
+            }}
+            onScrubbing={setScrubbing}
+          />
+
+          <div className="flex flex-wrap gap-1">
+            {days.slice(0, 21).map((d) => (
+              <Chip
+                key={d}
+                on={d === shownDay}
+                onClick={() => {
+                  setDay(d);
+                  const first = reel.find((r) => dayKey(r.start) === d);
+                  if (first) play(first);
+                }}
+              >
+                {dayLabel(d)}
+              </Chip>
+            ))}
+          </div>
 
           <Group title={`${dayLabel(shownDay)} · ${ofDay.length} recording${ofDay.length === 1 ? "" : "s"}`}>
             {selected.size > 0 && (
@@ -374,38 +397,66 @@ function Rules() {
 
 function Player({
   rec,
-  seekTo,
+  seek,
+  scrubbing,
+  onTime,
   onEnded,
   onStep,
   onSeekEvent,
+  onStart,
 }: {
   rec: Recording | null;
-  seekTo: number;
+  seek: { t: number; n: number };
+  scrubbing: boolean;
+  onTime: (s: number) => void;
   onEnded: () => void;
   onStep: (dir: 1 | -1) => void;
   onSeekEvent: (r: Recording, offset: number) => void;
+  onStart: () => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [now, setNow] = useState(0);
+  const scrubRef = useRef(scrubbing);
+  scrubRef.current = scrubbing;
+  const durRef = useRef(rec?.duration ?? 0);
+  durRef.current = rec?.duration ?? 0;
+  const recId = rec?.id;
 
+  // Go to the moment asked for (a tap, a drag on the reel, an event); play unless still dragging
   useEffect(() => {
     const v = ref.current;
-    if (!v || !rec) return;
+    if (!v || !recId) return;
     const go = () => {
-      v.currentTime = Math.max(0, seekTo);
-      void v.play().catch(() => undefined);
+      const t = Math.max(0, Math.min(seek.t, (v.duration || durRef.current) - 0.1));
+      if (Math.abs(v.currentTime - t) > 0.05) v.currentTime = t;
+      if (scrubRef.current) v.pause();
+      else void v.play().catch(() => undefined);
     };
     if (v.readyState >= 1) go();
     else v.addEventListener("loadedmetadata", go, { once: true });
     return () => v.removeEventListener("loadedmetadata", go);
-  }, [rec, seekTo]);
+    // Only a new moment asked for (not the list refreshing every 30 s)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recId, seek.n]);
+
+  // Let go of the reel: carry on playing from there
+  const wasScrubbing = useRef(false);
+  useEffect(() => {
+    if (wasScrubbing.current && !scrubbing && ref.current) void ref.current.play().catch(() => undefined);
+    wasScrubbing.current = scrubbing;
+  }, [scrubbing]);
 
   if (!rec) {
     return (
-      <div className="flex aspect-video w-full items-center justify-center rounded-2xl border bg-black/90 text-sm text-white/60">
-        Pick a recording, or a moment on the timeline
-      </div>
+      <button
+        type="button"
+        onClick={onStart}
+        className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-2xl border bg-black/90 text-sm text-white/70"
+      >
+        <Play className="h-10 w-10" />
+        Play the latest, or drag along the reel below
+      </button>
     );
   }
   const jump = (s: number) => {
@@ -414,19 +465,26 @@ function Player({
   const events = rec.events.filter((e, i, a) => i === 0 || e.t - a[i - 1].t > 15 || e.labels.join() !== a[i - 1].labels.join());
   return (
     <div className="space-y-2">
-      <div className="overflow-hidden rounded-2xl border bg-black">
+      <div className="relative overflow-hidden rounded-2xl border bg-black">
         <video
           ref={ref}
           key={rec.id}
           src={authedUrl(`/api/admin/recordings/${rec.id}.mp4`, "admin")}
           controls
           playsInline
+          preload="auto"
           className="aspect-video w-full"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
-          onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
+          onTimeUpdate={(e) => {
+            setNow(e.currentTarget.currentTime);
+            if (!scrubRef.current) onTime(e.currentTarget.currentTime);
+          }}
           onEnded={onEnded}
         />
+        <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/60 px-2 py-1 text-xs font-medium text-white">
+          {rec.camera} · {dayLabel(dayKey(rec.start))} {hms(rec.start + now)}
+        </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="icon" variant="outline" onClick={() => onStep(-1)} title="Previous recording" aria-label="Previous recording">
@@ -435,11 +493,7 @@ function Player({
         <Button size="icon" variant="outline" onClick={() => jump(-10)} title="Back 10 s" aria-label="Back 10 seconds">
           <RotateCcw className="h-4 w-4" />
         </Button>
-        <Button
-          size="icon"
-          onClick={() => (ref.current?.paused ? void ref.current.play() : ref.current?.pause())}
-          aria-label={playing ? "Pause" : "Play"}
-        >
+        <Button size="icon" onClick={() => (ref.current?.paused ? void ref.current.play() : ref.current?.pause())} aria-label={playing ? "Pause" : "Play"}>
           {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
         </Button>
         <Button size="icon" variant="outline" onClick={() => jump(10)} title="Forward 10 s" aria-label="Forward 10 seconds">
@@ -448,9 +502,7 @@ function Player({
         <Button size="icon" variant="outline" onClick={() => onStep(1)} title="Next recording" aria-label="Next recording">
           <ChevronRight className="h-4 w-4" />
         </Button>
-        <div className="ml-1 text-sm">
-          <span className="font-medium">{rec.camera}</span> · {hms(rec.start + now)}
-        </div>
+        <div className="ml-1 text-sm text-muted-foreground">{what(rec)}</div>
         <a
           href={authedUrl(`/api/admin/recordings/${rec.id}.mp4?download=1`, "admin")}
           className="ml-auto inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm hover:bg-secondary"
@@ -477,67 +529,218 @@ function Player({
   );
 }
 
-/** The day, midnight to midnight: a block for each recording and a mark for each event; tap anywhere to go there. */
-function Timeline({ day, items, current, onPick }: { day: string; items: Recording[]; current: Recording | null; onPick: (r: Recording, offset: number) => void }) {
-  const bar = useRef<HTMLDivElement>(null);
-  const [hover, setHover] = useState<number | null>(null);
-  if (!day) return null;
-  const from = dayStart(day);
-  const span = 86400;
-  const pct = (t: number) => `${Math.max(0, Math.min(100, ((t - from) / span) * 100))}%`;
-  const at = (clientX: number) => {
-    const box = bar.current?.getBoundingClientRect();
-    if (!box) return null;
-    return from + ((clientX - box.left) / box.width) * span;
+const PX_PER_S = 0.4; // 5 minutes = 120 px
+const GAP_PX = 56;
+
+type Block =
+  | { kind: "rec"; r: Recording; x: number; w: number }
+  | { kind: "gap"; x: number; w: number; seconds: number; day: string | null };
+
+/** Only what was recorded, one piece after another; the time between them folds into a small gap. */
+function layout(items: Recording[]): { blocks: Block[]; width: number } {
+  const blocks: Block[] = [];
+  let x = 0;
+  let prev: Recording | null = null;
+  for (const r of items) {
+    const newDay = !prev || dayKey(prev.start) !== dayKey(r.start);
+    if (prev && (r.start - prev.end > 20 || newDay)) {
+      blocks.push({ kind: "gap", x, w: GAP_PX, seconds: Math.max(0, r.start - prev.end), day: newDay ? dayKey(r.start) : null });
+      x += GAP_PX;
+    } else if (!prev) {
+      blocks.push({ kind: "gap", x, w: 8, seconds: 0, day: dayKey(r.start) });
+      x += 8;
+    }
+    const w = Math.max(28, r.duration * PX_PER_S);
+    blocks.push({ kind: "rec", r, x, w });
+    x += w;
+    prev = r;
+  }
+  return { blocks, width: x + 24 };
+}
+
+const gapText = (s: number) => (s >= 86400 ? `${Math.round(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h${s % 3600 >= 600 ? ` ${Math.round((s % 3600) / 60)}m` : ""}` : `${Math.max(1, Math.round(s / 60))} min`);
+
+/** The reel: drag along it with the mouse (or a finger) and the video follows, across pieces, without a break. */
+function Reel({
+  items,
+  current,
+  now,
+  scrubbing,
+  onScrub,
+  onScrubbing,
+}: {
+  items: Recording[];
+  current: Recording | null;
+  now: number;
+  scrubbing: boolean;
+  onScrub: (r: Recording, offset: number) => void;
+  onScrubbing: (v: boolean) => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const { blocks, width } = useMemo(() => layout(items), [items]);
+  const [hover, setHover] = useState<{ x: number; t: number } | null>(null);
+  const userScrolled = useRef(0);
+  const frame = useRef(0);
+  const lastId = useRef<string | null>(null);
+
+  /** A point on the reel: the piece under it and the second inside the piece (a gap snaps to the next piece). */
+  const at = useCallback(
+    (x: number): { r: Recording; off: number } | null => {
+      let next: Block | undefined;
+      for (const b of blocks) {
+        if (b.kind !== "rec") continue;
+        if (x >= b.x && x <= b.x + b.w) return { r: b.r, off: ((x - b.x) / b.w) * b.r.duration };
+        if (b.x > x) {
+          next = b;
+          break;
+        }
+      }
+      if (next && next.kind === "rec") return { r: next.r, off: 0 };
+      const last = [...blocks].reverse().find((b) => b.kind === "rec");
+      return last && last.kind === "rec" ? { r: last.r, off: Math.max(0, last.r.duration - 1) } : null;
+    },
+    [blocks],
+  );
+
+  const xOf = (clientX: number) => {
+    const el = box.current;
+    if (!el) return 0;
+    return clientX - el.getBoundingClientRect().left + el.scrollLeft;
   };
-  const pick = (clientX: number) => {
-    const t = at(clientX);
-    if (t == null || !items.length) return;
-    // The recording at that moment, or the nearest one
-    const inside = items.find((r) => t >= r.start && t <= r.end);
-    const r = inside ?? items.reduce((best, x) => (Math.abs(x.start - t) < Math.abs(best.start - t) ? x : best), items[0]);
-    onPick(r, inside ? t - r.start : 0);
+
+  const scrubTo = (clientX: number) => {
+    const x = xOf(clientX);
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      const p = at(x);
+      if (p) onScrub(p.r, p.off);
+    });
   };
+
+  // The mouse wheel moves along the reel
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+      userScrolled.current = Date.now();
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, []);
+
+  const cur = current ? blocks.find((b) => b.kind === "rec" && b.r.id === current.id) : undefined;
+  const head = cur ? cur.x + (Math.min(now, current!.duration) / current!.duration) * cur.w : null;
+
+  // Keep the playhead in view while it plays (not while you look elsewhere on the reel)
+  useEffect(() => {
+    const el = box.current;
+    if (!el || head == null || scrubbing) return;
+    const jumped = current?.id !== lastId.current;
+    lastId.current = current?.id ?? null;
+    if (!jumped && Date.now() - userScrolled.current < 4000) return;
+    if (jumped || head < el.scrollLeft + 40 || head > el.scrollLeft + el.clientWidth - 80) {
+      el.scrollTo({ left: Math.max(0, head - el.clientWidth / 2), behavior: jumped ? "smooth" : "auto" });
+    }
+  }, [head, scrubbing, current]);
+
+  // Start at the newest
+  useEffect(() => {
+    const el = box.current;
+    if (el && !current) el.scrollLeft = el.scrollWidth;
+  }, [width, current]);
+
+  if (!items.length) return null;
   return (
-    <div className="rounded-2xl border bg-card/80 px-4 pb-2 pt-4">
+    <div className="rounded-2xl border bg-card/80 py-3">
       <div
-        ref={bar}
-        className="relative h-12 cursor-pointer rounded-lg bg-secondary/60"
-        onClick={(e) => pick(e.clientX)}
-        onMouseMove={(e) => setHover(at(e.clientX))}
-        onMouseLeave={() => setHover(null)}
+        ref={box}
+        className={cn("relative overflow-x-auto px-3 pb-2 [scrollbar-width:thin] select-none", scrubbing ? "cursor-grabbing" : "cursor-grab")}
+        onScroll={() => !scrubbing && (userScrolled.current = Date.now())}
+        onPointerDown={(e) => {
+          if (e.button !== 0 || e.target === e.currentTarget) return; // the scrollbar scrolls, it doesn't scrub
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          onScrubbing(true);
+          scrubTo(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          const x = xOf(e.clientX);
+          const p = at(x);
+          setHover(p ? { x, t: p.r.start + p.off } : null);
+          if (scrubbing) {
+            scrubTo(e.clientX);
+            // Near an edge while dragging: the reel moves along
+            const el = box.current!;
+            const rel = e.clientX - el.getBoundingClientRect().left;
+            if (rel < 30) el.scrollLeft -= 12;
+            else if (rel > el.clientWidth - 30) el.scrollLeft += 12;
+          }
+        }}
+        onPointerUp={() => onScrubbing(false)}
+        onPointerCancel={() => onScrubbing(false)}
+        onPointerLeave={() => setHover(null)}
       >
-        {items.map((r) => (
-          <div
-            key={r.id}
-            className={cn("absolute top-1 bottom-1 min-w-[4px] rounded-sm", current?.id === r.id ? "bg-foreground/70" : "bg-foreground/25")}
-            style={{ left: pct(r.start), width: `${((r.end - r.start) / span) * 100}%` }}
-            title={`${hm(r.start)} – ${hm(r.end)} · ${what(r)}`}
-          />
-        ))}
-        {items.flatMap((r) =>
-          r.events.map((e) => (
-            <div key={`${r.id}-${e.t}`} className={cn("pointer-events-none absolute top-0 h-2.5 w-[3px] -translate-x-1/2 rounded-full", tone(e.labels))} style={{ left: pct(e.t) }} />
-          )),
-        )}
-        {hover != null && (
-          <div className="pointer-events-none absolute -top-6 -translate-x-1/2 rounded bg-foreground px-1.5 py-0.5 text-[10px] text-background" style={{ left: pct(hover) }}>
-            {hm(hover)}
-          </div>
-        )}
+        <div className="relative h-[104px]" style={{ width }}>
+          {blocks.map((b, i) =>
+            b.kind === "gap" ? (
+              <div key={`g${i}`} className="absolute top-5 flex h-16 flex-col items-center justify-center" style={{ left: b.x, width: b.w }}>
+                {b.day && (
+                  <span className="absolute -top-5 left-1 whitespace-nowrap rounded bg-foreground px-1.5 py-0.5 text-[10px] font-semibold text-background">
+                    {dayLabel(b.day)}
+                  </span>
+                )}
+                {b.seconds > 0 && (
+                  <>
+                    <div className="h-full w-px border-l border-dashed border-muted-foreground/50" />
+                    <span className="absolute rounded bg-card px-1 text-[10px] text-muted-foreground">{gapText(b.seconds)}</span>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div key={b.r.id} className="absolute top-5" style={{ left: b.x, width: b.w }}>
+                <div
+                  className={cn(
+                    "relative h-16 overflow-hidden rounded-md border-x border-background bg-zinc-800 bg-cover bg-center",
+                    current?.id === b.r.id && "ring-2 ring-foreground",
+                  )}
+                  style={b.r.thumb ? { backgroundImage: `url(${authedUrl(`/api/admin/recordings/${b.r.id}.jpg`, "admin")})` } : undefined}
+                >
+                  <div className="absolute inset-0 bg-black/30" />
+                  {b.r.events.map((e) => (
+                    <div
+                      key={e.t}
+                      className={cn("absolute top-0 h-full w-[2px] opacity-80", tone(e.labels))}
+                      style={{ left: `${Math.max(0, Math.min(100, ((e.t - b.r.start) / b.r.duration) * 100))}%` }}
+                    />
+                  ))}
+                </div>
+                {b.w >= 60 && <span className="mt-1 block text-[10px] text-muted-foreground">{hm(b.r.start)}</span>}
+              </div>
+            ),
+          )}
+          {head != null && (
+            <div className="pointer-events-none absolute top-3 h-[76px] w-0.5 -translate-x-1/2 bg-red-500" style={{ left: head }}>
+              <div className="absolute -top-1 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-red-500" />
+            </div>
+          )}
+          {hover && (
+            <div
+              className="pointer-events-none absolute top-0 -translate-x-1/2 whitespace-nowrap rounded bg-foreground px-1.5 py-0.5 text-[10px] text-background"
+              style={{ left: hover.x }}
+            >
+              {hms(hover.t)}
+            </div>
+          )}
+        </div>
       </div>
-      <div className="relative mt-1 h-4 text-[10px] text-muted-foreground">
-        {[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => (
-          <span key={h} className="absolute -translate-x-1/2" style={{ left: `${(h / 24) * 100}%` }}>
-            {String(h % 24).padStart(2, "0")}:00
-          </span>
-        ))}
-      </div>
-      <div className="mt-2 flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap gap-3 px-4 text-[11px] text-muted-foreground">
         <Legend c="bg-red-500" label="person" />
         <Legend c="bg-sky-500" label="vehicle" />
         <Legend c="bg-emerald-500" label="animal" />
         <Legend c="bg-zinc-400" label="motion" />
+        <span className="ml-auto">Drag to move through the recordings · the wheel scrolls</span>
       </div>
     </div>
   );
