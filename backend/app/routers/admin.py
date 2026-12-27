@@ -731,6 +731,56 @@ async def delete_wallpaper(wid: str, _: str = Depends(require_admin)) -> dict[st
     return {"ok": True}
 
 
+class VideoLink(BaseModel):
+    url: str = Field(min_length=5, max_length=400)
+
+
+MAX_VIDEO_BYTES = 1024 * 1024 * 1024
+
+
+@router.post("/wallpapers/videos")
+async def add_video_wallpaper(body: VideoLink, _: str = Depends(require_admin)) -> dict[str, Any]:
+    """Download a YouTube video to the server as a silent wallpaper loop (in the background)."""
+    from ..services.video_wallpapers import VideoError
+
+    try:
+        return ctx().videos.add_youtube(body.url)
+    except VideoError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/wallpapers/videos/upload")
+async def upload_video_wallpaper(file: UploadFile = File(...), _: str = Depends(require_admin)) -> dict[str, Any]:
+    import tempfile
+    from pathlib import Path
+
+    from ..services.video_wallpapers import VideoError
+
+    if not (file.content_type or "").startswith("video/"):
+        raise HTTPException(415, "Use a video file (MP4, MOV or WebM)")
+    with tempfile.TemporaryDirectory(dir=ctx().cfg.data_dir) as tmp:
+        src = Path(tmp) / "upload"
+        size = 0
+        with src.open("wb") as fh:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_VIDEO_BYTES:
+                    raise HTTPException(413, "Video too large (max 1 GB)")
+                fh.write(chunk)
+        title = Path(file.filename or "Video").stem
+        try:
+            return await ctx().videos.add_file(src, title)
+        except VideoError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+
+@router.delete("/wallpapers/videos/{vid}")
+async def delete_video_wallpaper(vid: str, _: str = Depends(require_admin)) -> dict[str, Any]:
+    if not await ctx().videos.delete(vid):
+        raise HTTPException(404)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------------- system
 async def _probe(name: str, coro: Any) -> dict[str, Any]:
     started = time.perf_counter()

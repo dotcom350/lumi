@@ -1,10 +1,10 @@
-import { ImagePlus, Loader2, MapPin, Trash2 } from "lucide-react";
+import { AlertCircle, Film, ImagePlus, Loader2, MapPin, Shuffle, Trash2, Youtube } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { adminApi, authedUrl } from "@/lib/api";
-import type { CommonsWallpaper } from "@/lib/types";
+import type { CommonsWallpaper, VideoWallpaper } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { Group, Notice, Page, Row, SelectRow, SliderRow, ToggleRow, useSettings } from "./common";
@@ -91,6 +91,148 @@ const BUILTIN = [
   { id: "gradient:dark", label: "Dark ambient" },
   { id: "black", label: "Minimal black" },
 ];
+
+/** Video wallpapers: YouTube links downloaded to the server, or uploaded files, played as silent loops. */
+function VideoWallpapers({ selected, onSelect }: { selected: string; onSelect: (id: string) => void }) {
+  const [videos, setVideos] = useState<VideoWallpaper[]>([]);
+  const [link, setLink] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => adminApi.get<VideoWallpaper[]>("/api/wallpapers/videos").then(setVideos).catch((e) => setError(e.message));
+  useEffect(() => {
+    load();
+  }, []);
+  const pending = videos.some((v) => v.status === "downloading" || v.status === "processing");
+  useEffect(() => {
+    if (!pending) return;
+    const id = window.setInterval(load, 3000);
+    return () => clearInterval(id);
+  }, [pending]);
+  // A video that just finished becomes the wallpaper when it was the one asked for.
+  const [want, setWant] = useState<string | null>(null);
+  useEffect(() => {
+    if (want && videos.some((v) => v.id === want && v.status === "ready")) {
+      onSelect(`video:${want}`);
+      setWant(null);
+    }
+  }, [videos, want]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const add = async () => {
+    if (!link.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const job = await adminApi.post<VideoWallpaper>("/api/admin/wallpapers/videos", { url: link.trim() });
+      setLink("");
+      setWant(job.id);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const upload = async (file: File) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await adminApi.post<VideoWallpaper>("/api/admin/wallpapers/videos/upload", form);
+      await load();
+      onSelect(`video:${res.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (v: VideoWallpaper) => {
+    await adminApi.del(`/api/admin/wallpapers/videos/${v.id}`).catch((e) => setError(e.message));
+    if (selected === `video:${v.id}`) onSelect("commons:nature");
+    load();
+  };
+  const ready = videos.filter((v) => v.status === "ready");
+
+  return (
+    <div className="border-t px-4 pb-4 pt-3">
+      <div className="mb-1 flex items-center gap-2 text-sm font-medium">
+        <Film className="h-4 w-4" /> Videos
+      </div>
+      <p className="mb-3 text-xs text-muted-foreground">
+        Paste a YouTube link: the video is downloaded to the server and plays as a silent loop (videos longer than 10 minutes keep their first 10). You can also upload a video file.
+      </p>
+      <form
+        className="mb-3 flex flex-wrap gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          add();
+        }}
+      >
+        <Input value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://youtu.be/..." className="min-w-0 flex-1" />
+        <Button type="submit" disabled={busy || !link.trim()}>
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Youtube className="h-4 w-4" />}
+          Add from YouTube
+        </Button>
+        <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 text-sm hover:bg-accent">
+          <Film className="h-4 w-4" /> Upload video
+          <input type="file" accept="video/mp4,video/quicktime,video/webm" className="sr-only" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
+        </label>
+      </form>
+      {error && <p className="mb-3 text-sm text-destructive">{error}</p>}
+      {videos.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {ready.length > 1 && (
+            <button
+              type="button"
+              onClick={() => onSelect("videos")}
+              aria-pressed={selected === "videos"}
+              className={cn("relative flex aspect-video w-full flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl border-2 bg-secondary text-sm font-medium transition", selected === "videos" ? "border-primary" : "border-transparent")}
+            >
+              <Shuffle className="h-6 w-6" />
+              All videos in turn
+            </button>
+          )}
+          {videos.map((v) => {
+            const id = `video:${v.id}`;
+            const isReady = v.status === "ready";
+            return (
+              <div key={v.id} className="relative">
+                <button
+                  type="button"
+                  disabled={!isReady}
+                  onClick={() => onSelect(id)}
+                  aria-pressed={selected === id}
+                  title={v.title}
+                  className={cn("group relative aspect-video w-full overflow-hidden rounded-2xl border-2 bg-secondary text-left transition", selected === id ? "border-primary" : "border-transparent")}
+                >
+                  {isReady && v.thumb ? (
+                    <img src={authedUrl(v.thumb, "admin")} alt="" loading="lazy" className="h-full w-full object-cover transition group-hover:scale-105" />
+                  ) : (
+                    <div className="grid h-full w-full place-items-center text-muted-foreground">
+                      {v.status === "error" ? <AlertCircle className="h-6 w-6 text-destructive" /> : <Loader2 className="h-6 w-6 animate-spin" />}
+                    </div>
+                  )}
+                  <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent px-3 pb-2 pt-6 text-sm font-medium text-white">
+                    <span className="line-clamp-1">{v.title}</span>
+                    <span className="block text-xs font-normal text-white/70">
+                      {v.status === "downloading" ? "Downloading..." : v.status === "processing" ? "Preparing..." : v.status === "error" ? v.error || "Failed" : v.duration ? `${Math.round(v.duration)} s loop` : "Video"}
+                    </span>
+                  </span>
+                </button>
+                {(isReady || v.status === "error") && (
+                  <button type="button" aria-label="Delete video" className="absolute right-2 top-2 grid h-9 w-9 place-items-center rounded-full bg-black/60 text-white" onClick={() => remove(v)}>
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function AppearancePage() {
   const { settings, update } = useSettings();
@@ -188,7 +330,8 @@ export function AppearancePage() {
           </label>
         </div>
         {error && <p className="px-4 pb-3 text-sm text-destructive">{error}</p>}
-        <SliderRow label="Rotate photos every" value={a.wallpaper_rotate_minutes} min={0} max={240} step={5} format={(v) => (v ? `${v} minutes` : "Never")} onChange={(v) => update("appearance", { wallpaper_rotate_minutes: v })} />
+        <VideoWallpapers selected={a.wallpaper} onSelect={(id) => update("appearance", { wallpaper: id })} />
+        <SliderRow label="Rotate photos and videos every" value={a.wallpaper_rotate_minutes} min={0} max={240} step={5} format={(v) => (v ? `${v} minutes` : "Never")} onChange={(v) => update("appearance", { wallpaper_rotate_minutes: v })} />
       </Group>
 
       <Group title="Ambient screen">

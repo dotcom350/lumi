@@ -13,7 +13,7 @@ from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -241,7 +241,34 @@ async def wallpapers(_: Principal = Depends(require_device_or_admin)) -> dict[st
     return {
         "commons": [{"id": k, "label": v["label"]} for k, v in COLLECTIONS.items()],
         "custom": [{"id": c["id"], "url": f"/api/wallpapers/custom/{c['id']}"} for c in custom],
+        "videos": [v for v in await ctx().videos.list() if v["status"] == "ready"],
     }
+
+
+@router.get("/wallpapers/videos")
+async def video_wallpapers(_: Principal = Depends(require_device_or_admin)) -> list[dict[str, Any]]:
+    """Every video wallpaper, with downloads in progress or failed (for the admin page)."""
+    return await ctx().videos.list()
+
+
+@router.get("/wallpapers/videos/{vid}.mp4")
+async def video_wallpaper(vid: str, request: Request, _: Principal = Depends(require_device_or_admin)) -> Any:
+    from .admin import _ranged
+
+    path = ctx().videos.video_path(vid)
+    if not path:
+        raise HTTPException(404)
+    resp = _ranged(path, request, "video/mp4")
+    resp.headers["Cache-Control"] = "private, max-age=604800, immutable"
+    return resp
+
+
+@router.get("/wallpapers/videos/{vid}.jpg")
+async def video_wallpaper_thumb(vid: str, _: Principal = Depends(require_device_or_admin)) -> FileResponse:
+    path = ctx().videos.thumb_path(vid)
+    if not path:
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=604800, immutable"})
 
 
 @router.get("/wallpapers/commons/{collection}")

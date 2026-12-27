@@ -301,6 +301,17 @@ export interface Weather {
   hourly: { time: string; temperature: number; condition: string }[];
 }
 
+export interface VideoWallpaper {
+  id: string;
+  title: string;
+  source: string;
+  duration?: number | null;
+  status: "ready" | "downloading" | "processing" | "error";
+  error?: string | null;
+  url?: string;
+  thumb?: string;
+}
+
 export interface CommonsWallpaper {
   id: string;
   collection: string;

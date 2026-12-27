@@ -26,7 +26,8 @@ class AppearanceSettings(BaseModel):
     background_blur: int = Field(default=44, ge=0, le=80)  # blur seen through glass cards and buttons
     glass_transparency: float = Field(default=0.0, ge=0, le=0.6)  # optional tint over the blur; 0 = pure frosted glass
     # "commons:<collection>" (Wikimedia Commons featured pictures), "gradient:<id>",
-    # "custom:<id>" (uploaded), "time-of-day" or "weather".
+    # "custom:<id>" (uploaded), "video:<id>" (a silent loop), "videos" (every video in turn),
+    # "time-of-day" or "weather".
     wallpaper: str = "commons:nature"
     wallpaper_rotate_minutes: int = Field(default=30, ge=0, le=1440)
     clock_style: Literal["classic", "thin", "rounded", "stacked"] = "thin"

@@ -1,10 +1,10 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api, artUrl, authedUrl } from "@/lib/api";
 import { extractPalette, rgb, type Palette } from "@/lib/color";
 import { t } from "@/lib/i18n";
-import type { CommonsWallpaper, Lang, Weather } from "@/lib/types";
+import type { CommonsWallpaper, Lang, VideoWallpaper, Weather } from "@/lib/types";
 
 interface Props {
   wallpaper: string;
@@ -93,14 +93,50 @@ export function Background({ wallpaper, rotateMinutes, artwork, night, weather, 
     }
   }, [photos, index]);
 
+  // Video wallpapers: one chosen video, or every saved video in turn ("videos").
+  const [videoIds, setVideoIds] = useState<string[]>([]);
+  const [videoIndex, setVideoIndex] = useState(0);
+  useEffect(() => {
+    if (wallpaper.startsWith("video:")) {
+      setVideoIds([wallpaper.slice(6)]);
+      setVideoIndex(0);
+      return;
+    }
+    if (wallpaper !== "videos") {
+      setVideoIds([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .get<VideoWallpaper[]>("/api/wallpapers/videos")
+      .then((list) => {
+        if (cancelled) return;
+        const ids = list.filter((v) => v.status === "ready").map((v) => v.id);
+        setVideoIds(ids);
+        setVideoIndex(Math.floor(Math.random() * Math.max(1, ids.length)));
+      })
+      .catch(() => setVideoIds([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [wallpaper]);
+  useEffect(() => {
+    if (videoIds.length < 2 || rotateMinutes <= 0) return;
+    const id = window.setInterval(() => setVideoIndex((i) => (i + 1) % videoIds.length), rotateMinutes * 60_000);
+    return () => clearInterval(id);
+  }, [videoIds.length, rotateMinutes]);
+  const videoId = videoIds.length ? videoIds[videoIndex % videoIds.length] : null;
+  const videoThumb = videoId ? authedUrl(`/api/wallpapers/videos/${videoId}.jpg`) : null;
+
   const photo = collection && photos.length ? photos[index % photos.length] : null;
   const customUrl = wallpaper.startsWith("custom:") ? authedUrl(`/api/wallpapers/custom/${wallpaper.slice(7)}`) : null;
   const imageUrl = photo?.url ?? customUrl;
+  const lumSource = imageUrl ?? videoThumb;
   const art = artUrl(artwork);
 
   // Luminance of whatever is behind the glass, used to adapt contrast.
   useEffect(() => {
-    const src = art ?? imageUrl;
+    const src = art ?? lumSource;
     if (!src) {
       onLuminance(night || wallpaper === "black" ? 0 : 0.3);
       setPalette(null);
@@ -116,7 +152,7 @@ export function Background({ wallpaper, rotateMinutes, artwork, night, weather, 
     return () => {
       cancelled = true;
     };
-  }, [art, imageUrl, night, wallpaper, onLuminance]);
+  }, [art, lumSource, night, wallpaper, onLuminance]);
 
   let layer: { key: string; node: JSX.Element };
   if (night) {
@@ -133,6 +169,8 @@ export function Background({ wallpaper, rotateMinutes, artwork, night, weather, 
         </div>
       ),
     };
+  } else if (videoId) {
+    layer = { key: `video-${videoId}`, node: <VideoLoop id={videoId} /> };
   } else if (imageUrl) {
     layer = {
       key: imageUrl,
@@ -198,6 +236,39 @@ export function Background({ wallpaper, rotateMinutes, artwork, night, weather, 
         </a>
       )}
     </div>
+  );
+}
+
+/** A silent video looping behind everything, served from the server. */
+function VideoLoop({ id }: { id: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [failed, setFailed] = useState(false);
+  const poster = authedUrl(`/api/wallpapers/videos/${id}.jpg`);
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    v.muted = true;
+    // Some browsers (and the kiosk WebView) start a muted video only when asked.
+    const kick = () => void v.play().catch(() => undefined);
+    kick();
+    document.addEventListener("visibilitychange", kick);
+    return () => document.removeEventListener("visibilitychange", kick);
+  }, [id]);
+  if (failed) return <img src={poster} alt="" className="absolute inset-0 h-full w-full object-cover" />;
+  return (
+    <video
+      ref={ref}
+      src={authedUrl(`/api/wallpapers/videos/${id}.mp4`)}
+      poster={poster}
+      autoPlay
+      muted
+      loop
+      playsInline
+      preload="auto"
+      disablePictureInPicture
+      onError={() => setFailed(true)}
+      className="absolute inset-0 h-full w-full object-cover"
+    />
   );
 }
 

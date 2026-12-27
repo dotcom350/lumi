@@ -54,6 +54,13 @@ CREATE TABLE IF NOT EXISTS wallpapers (
     content_type TEXT NOT NULL,
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS video_wallpapers (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    duration_s REAL,
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS local_tracks (
     id TEXT PRIMARY KEY,
     path TEXT NOT NULL UNIQUE,

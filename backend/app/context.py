@@ -90,6 +90,7 @@ class Context:
     favorites: Favorites
     playlists: Playlists
     skills: Any
+    videos: Any = None  # VideoWallpapers
     started_at: float = time.time()
 
 

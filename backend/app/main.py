@@ -34,6 +34,7 @@ from .services.spotify_web import SCOPES as SPOTIFY_SCOPES, SpotifyWeb
 from .services.levels import LevelTracks, LiveLevels
 from .services.streams import YouTubeStreams
 from .services.timers import TimerService
+from .services.video_wallpapers import VideoWallpapers
 from .services.wallpapers import WallpaperService
 from .services.weather import WeatherService
 
@@ -96,6 +97,7 @@ async def build_context() -> Context:
         calendar=calendar, assistant=assistant, logs=ring, history=history, discover=discover, yt_streams=YouTubeStreams(),
         levels=LevelTracks(), live_levels=LiveLevels(), kiosks=KioskService(db),
         search_history=SearchHistory(db), favorites=favorites, playlists=playlists, skills=skills,
+        videos=VideoWallpapers(db, cfg.wallpaper_dir / "videos"),
     )
     holder["ctx"] = context
     return context
@@ -144,6 +146,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         context.timers.shutdown()
         await context.assistant.camera_alerts.close()
         await context.assistant.recorder.close()
+        await context.videos.close()
         await context.assistant.telegram.close()
         await context.assistant.cameras.close()
         await context.yt_streams.close()

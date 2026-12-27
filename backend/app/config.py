@@ -66,5 +66,6 @@ def get_config() -> Config:
     cfg = Config()
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     cfg.wallpaper_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.wallpaper_dir / "videos").mkdir(parents=True, exist_ok=True)
     cfg.cache_dir.mkdir(parents=True, exist_ok=True)
     return cfg
