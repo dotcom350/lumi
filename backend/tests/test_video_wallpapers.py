@@ -112,6 +112,24 @@ async def test_youtube_download_flow(tmp_path, monkeypatch):
     assert _streams(service.video_path(job["id"])) == ["video:h264"]
     assert not list((tmp_path / "videos").glob(".*"))  # work folder removed
 
+    # A passing bot check: asked again, it works.
+    monkeypatch.setattr(vw, "RETRY_PAUSE_S", 0)
+    tries = {"n": 0}
+
+    async def flaky(*args, timeout):
+        if args[0] == "yt-dlp" and "-J" in args:
+            tries["n"] += 1
+            if tries["n"] < 3:
+                return 1, b"", b"ERROR: Sign in to confirm you're not a bot"
+            assert "youtube:player_client=android_vr" in args
+        return await fake_run(*args, timeout=timeout)
+
+    monkeypatch.setattr(vw, "_run", flaky)
+    again = service.add_youtube("https://youtu.be/BBBBBBBBBBB")
+    for t in list(service._tasks):
+        await t
+    assert tries["n"] == 3 and again["id"] not in service.jobs and service.video_path(again["id"])
+
     async def refused(*args, timeout):
         return 1, b"", b"ERROR: Video unavailable"
 

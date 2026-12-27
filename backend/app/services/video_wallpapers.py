@@ -28,6 +28,8 @@ YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 YT_URL_RE = re.compile(
     r"^(?:https?://)?(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/|v/)|youtu\.be/)([A-Za-z0-9_-]{11})"
 )
+RESOLVE_ROUNDS: tuple[tuple[str, ...], ...] = ((), (), ("--extractor-args", "youtube:player_client=android_vr"))
+RETRY_PAUSE_S = 5.0
 FORMAT = f"bv*[vcodec^=avc1][height<={MAX_HEIGHT}]/bv*[height<={MAX_HEIGHT}]/b[height<={MAX_HEIGHT}]/b"
 
 
@@ -152,10 +154,7 @@ class VideoWallpapers:
         try:
             work.mkdir(parents=True, exist_ok=True)
             url = f"https://www.youtube.com/watch?v={yt}"
-            code, out, err = await _run("yt-dlp", "-J", "--no-playlist", "--no-warnings", "--no-cache-dir", url, timeout=120)
-            if code != 0:
-                raise VideoError(f"YouTube refused this video: {err.decode(errors='replace').strip()[-160:]}")
-            meta = json.loads(out)
+            meta = await self._resolve(url)
             job["title"] = (meta.get("title") or job["title"])[:200]
             (work / "info.json").write_text(json.dumps(meta))
             args = ["yt-dlp", "--load-info-json", str(work / "info.json"), "-f", FORMAT, "-o", str(work / "source.%(ext)s"),
@@ -178,6 +177,19 @@ class VideoWallpapers:
             (self.root / f"{vid}.jpg").unlink(missing_ok=True)
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    async def _resolve(self, url: str) -> dict[str, Any]:
+        """The video's details. YouTube now and then answers "confirm you're not a bot":
+        ask again after a pause, then with the android_vr client (lower quality)."""
+        err = b""
+        for i, extra in enumerate(RESOLVE_ROUNDS):
+            if i:
+                await asyncio.sleep(RETRY_PAUSE_S)
+            code, out, err = await _run("yt-dlp", "-J", "--no-playlist", "--no-warnings", "--no-cache-dir", *extra, url, timeout=120)
+            if code == 0:
+                return json.loads(out)
+            log.info("youtube %s refused (round %d): %s", url, i + 1, err.decode(errors="replace").strip()[-160:])
+        raise VideoError(f"YouTube refused this video: {err.decode(errors='replace').strip()[-160:]}")
 
     async def add_file(self, source: Path, title: str) -> dict[str, Any]:
         vid = uuid.uuid4().hex[:12]
