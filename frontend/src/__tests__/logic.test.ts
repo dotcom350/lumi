@@ -92,3 +92,34 @@ describe("night mode asked by voice", () => {
     expect(isNight(s, new Date(2026, 0, 2, 22, 45))).toBe(true);
   });
 });
+
+describe("house clock", () => {
+  it("shows the house's wall clock whatever the device's zone", async () => {
+    const { houseWall } = await import("@/lib/time");
+    const at = new Date(Date.UTC(2026, 11, 28, 1, 45)); // 8:45 PM in New York
+    const wall = houseWall(at, "America/New_York");
+    expect([wall.getDate(), wall.getHours(), wall.getMinutes()]).toEqual([27, 20, 45]);
+    expect(houseWall(at, undefined)).toBe(at);
+  });
+
+  it("night mode follows the house's zone", async () => {
+    const { setHouseZone } = await import("@/lib/time");
+    const s = { night_mode: "auto", night_start: "22:30", night_end: "06:30" } as Settings["appearance"];
+    setHouseZone("America/New_York");
+    try {
+      expect(isNight(s, new Date(Date.UTC(2026, 11, 28, 1, 45)))).toBe(false); // 8:45 PM there
+      expect(isNight(s, new Date(Date.UTC(2026, 11, 28, 4, 0)))).toBe(true); // 11 PM there
+    } finally {
+      setHouseZone(undefined);
+    }
+  });
+
+  it("corrects a device clock set hours ahead", async () => {
+    const { serverNow, syncClock } = await import("@/lib/time");
+    const server = Date.now() / 1000 - 3 * 3600; // this device runs 3 hours fast
+    await syncClock((async () => ({ json: async () => ({ time: server }) })) as unknown as typeof fetch);
+    expect(Math.abs(serverNow() - server * 1000)).toBeLessThan(2000);
+    await syncClock((async () => ({ json: async () => ({ time: Date.now() / 1000 + 0.3 }) })) as unknown as typeof fetch);
+    expect(Math.abs(serverNow() - Date.now())).toBeLessThan(5); // network jitter is ignored
+  });
+});

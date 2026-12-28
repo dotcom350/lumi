@@ -6,6 +6,7 @@ import asyncio
 import logging
 import secrets
 import sys
+import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -168,8 +169,11 @@ def create_app() -> FastAPI:
     app.include_router(kiosk.admin_router)
 
     @app.get("/api/health")
-    async def health() -> dict[str, Any]:
-        return {"ok": True, "version": VERSION}
+    async def health(c: float | None = None) -> dict[str, Any]:
+        now = time.time()
+        if c and abs(c / 1000 - now) > 120:  # a display whose own clock is wrong (it now follows this one)
+            logging.getLogger("lumi").info("a display's clock is off by %+.1f min", (c / 1000 - now) / 60)
+        return {"ok": True, "version": VERSION, "time": now}
 
     return app
 

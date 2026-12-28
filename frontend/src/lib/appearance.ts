@@ -1,5 +1,6 @@
 import type { Settings } from "./types";
 import { isChromium, isWebKit } from "./platform";
+import { houseWall, serverNow } from "./time";
 
 /** Apply glass tokens from settings to the document root. */
 export function applyAppearance(s: Settings["appearance"], wallpaperLuminance: number | null) {
@@ -38,32 +39,33 @@ export function supportsRefraction() {
   }
 }
 
-export function isNight(s: Settings["appearance"], now = new Date()) {
+export function isNight(s: Settings["appearance"], now = new Date(serverNow())) {
   const parse = (v: string) => {
     const [h, m] = v.split(":").map(Number);
     return (h || 0) * 60 + (m || 0);
   };
-  // Asked by voice: on until the next night end, off until the next night start, on this
-  // device's own clock (the user's local time, not the server's).
+  // Hours are the house's (Admin > General > Time zone), whatever zone this device is set to.
+  const wall = houseWall(now);
+  // Asked by voice: on until the next night end, off until the next night start.
   const at = s.night_override_at ? new Date(s.night_override_at) : null;
   if (s.night_override && at && !Number.isNaN(at.getTime())) {
-    const until = nextClock(at, parse(s.night_override === "on" ? s.night_end : s.night_start));
-    if (now < until) return s.night_override === "on";
+    const until = nextClock(houseWall(at), parse(s.night_override === "on" ? s.night_end : s.night_start));
+    if (wall < until) return s.night_override === "on";
   }
   if (s.night_mode === "on") return true;
   if (s.night_mode === "off") return false;
-  const mins = now.getHours() * 60 + now.getMinutes();
+  const mins = wall.getHours() * 60 + wall.getMinutes();
   const start = parse(s.night_start);
   const end = parse(s.night_end);
   return start > end ? mins >= start || mins < end : mins >= start && mins < end;
 }
 
 /** A night mode asked by voice, the button or a gesture, still in force: "on" / "off", else null. */
-export function nightOverride(s: Settings["appearance"], now = new Date()): "on" | "off" | null {
+export function nightOverride(s: Settings["appearance"], now = new Date(serverNow())): "on" | "off" | null {
   const at = s.night_override_at ? new Date(s.night_override_at) : null;
   if (!s.night_override || !at || Number.isNaN(at.getTime())) return null;
   const [h, m] = (s.night_override === "on" ? s.night_end : s.night_start).split(":").map(Number);
-  return now < nextClock(at, (h || 0) * 60 + (m || 0)) ? s.night_override : null;
+  return houseWall(now) < nextClock(houseWall(at), (h || 0) * 60 + (m || 0)) ? s.night_override : null;
 }
 
 /** The first moment after `from` when the local clock shows `mins` (minutes past midnight). */

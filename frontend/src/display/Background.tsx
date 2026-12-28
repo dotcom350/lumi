@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, artUrl, authedUrl } from "@/lib/api";
 import { extractPalette, rgb, type Palette } from "@/lib/color";
 import { t } from "@/lib/i18n";
+import { houseWall, serverNow } from "@/lib/time";
 import type { CommonsWallpaper, Lang, VideoWallpaper, Weather } from "@/lib/types";
 
 interface Props {
@@ -39,7 +40,7 @@ function weatherCollection(w: Weather | null): string {
   }
 }
 
-function timeOfDayGradient(d = new Date()): string {
+function timeOfDayGradient(d = houseWall(new Date(serverNow()))): string {
   const h = d.getHours() + d.getMinutes() / 60;
   if (h < 5 || h >= 21) return "radial-gradient(120% 90% at 30% 10%, #1b2550 0%, #0b1026 45%, #03040b 100%)";
   if (h < 8) return "radial-gradient(120% 90% at 70% 90%, #ffb38a 0%, #c86f9a 35%, #3b3f8f 75%, #141a3d 100%)";
@@ -199,7 +200,7 @@ export function Background({ wallpaper, rotateMinutes, artwork, night, weather, 
   } else if (wallpaper === "gradient:dark") {
     layer = { key: "dark", node: <div className="absolute inset-0" style={{ background: "radial-gradient(90% 70% at 25% 20%, #23233a 0%, #0d0d17 55%, #030305 100%)" }} /> };
   } else if (wallpaper === "time-of-day") {
-    layer = { key: `tod-${new Date().getHours()}`, node: <div className="absolute inset-0" style={{ background: timeOfDayGradient() }} /> };
+    layer = { key: `tod-${houseWall(new Date(serverNow())).getHours()}`, node: <div className="absolute inset-0" style={{ background: timeOfDayGradient() }} /> };
   } else if (wallpaper === "black") {
     layer = { key: "black", node: <div className="absolute inset-0 bg-black" /> };
   } else {

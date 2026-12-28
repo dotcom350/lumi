@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { adminApi, authedUrl } from "@/lib/api";
+import { serverNow } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 import { Group, Notice, Page, Row, SelectRow, SliderRow, ToggleRow, useSettings } from "./common";
@@ -66,8 +67,8 @@ const hms = (ts: number) =>
   new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: clock.tz, hour12: clock.h12 });
 const dayKey = (ts: number) => new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: clock.tz }).format(new Date(ts * 1000));
 const dayLabel = (key: string) => {
-  const today = dayKey(Date.now() / 1000);
-  const yesterday = dayKey(Date.now() / 1000 - 86400);
+  const today = dayKey(serverNow() / 1000);
+  const yesterday = dayKey(serverNow() / 1000 - 86400);
   if (key === today) return "Today";
   if (key === yesterday) return "Yesterday";
   return new Date(`${key}T12:00:00Z`).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { adminApi, authedUrl } from "@/lib/api";
+import { serverNow } from "@/lib/time";
 import type { CameraItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -550,7 +551,7 @@ function DetectionGroup() {
   const { settings, update } = useSettings();
   const c = settings?.cameras;
   if (!c) return null;
-  const muted = (c.alerts_muted_until ?? 0) * 1000 > Date.now();
+  const muted = (c.alerts_muted_until ?? 0) * 1000 > serverNow();
   return (
     <Group
       title="Object detection"

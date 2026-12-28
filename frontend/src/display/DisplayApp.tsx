@@ -7,7 +7,7 @@ import { applyAppearance, isLowPowerDevice, isNight, supportsRefraction } from "
 import { t } from "@/lib/i18n";
 import { RealtimeSocket, wsUrl } from "@/lib/socket";
 import { useDisplay, voiceActive } from "@/lib/store";
-import { useNow } from "@/lib/time";
+import { setHouseZone, useNow } from "@/lib/time";
 import type { Weather } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -186,6 +186,8 @@ function Display({ onUnauthorized }: { onUnauthorized: () => void }) {
 
   // ---------------------------------------------------------------- appearance
   const appearance = s.settings?.appearance;
+  // Night mode and every clock use the house's time zone, whatever this device is set to.
+  setHouseZone(s.settings?.general.timezone);
   const autoLite = useMemo(isLowPowerDevice, []);
   useEffect(() => {
     if (!appearance) return;

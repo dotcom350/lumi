@@ -139,3 +139,10 @@ async def test_youtube_download_flow(tmp_path, monkeypatch):
         await t
     assert bad["status"] == "error" and "Video unavailable" in bad["error"]
     assert await service.delete(bad["id"]) and bad["id"] not in service.jobs
+
+
+def test_health_gives_the_server_time(client):
+    import time as _t
+
+    body = client.get(f"/api/health?c={(_t.time() + 3 * 3600) * 1000}").json()
+    assert abs(body["time"] - _t.time()) < 5
