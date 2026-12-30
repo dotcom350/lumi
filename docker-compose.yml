@@ -12,11 +12,18 @@ x-logging: &logging
   driver: json-file
   options: { max-size: "10m", max-file: "3" }
 
+# Fixed DNS: at boot Docker can start before the network has its DNS servers (Wi-Fi/DHCP),
+# and the containers would then stay without name resolution until recreated.
+x-dns: &dns
+  - 8.8.8.8
+  - 1.1.1.1
+
 services:
   backend:
     build: ./backend
     image: lumi/backend:${LUMI_VERSION:-latest}
     restart: unless-stopped
+    dns: *dns
     env_file: .env
     environment:
       LUMI_DATA_DIR: /data
@@ -50,6 +57,7 @@ services:
     build: ./voice-engine
     image: lumi/voice-engine:${LUMI_VERSION:-latest}
     restart: unless-stopped
+    dns: *dns
     environment:
       WHISPER_MODEL: ${LUMI_WHISPER_MODEL:-small}
       WHISPER_DEVICE: ${LUMI_WHISPER_DEVICE:-cpu}
@@ -63,6 +71,7 @@ services:
     profiles: ["tls"]
     image: caddy:2-alpine
     restart: unless-stopped
+    dns: *dns
     environment:
       LUMI_DOMAIN: ${LUMI_DOMAIN:-localhost}
     ports: ["80:80", "443:443"]
